@@ -15,6 +15,12 @@ services:
         value: "1"
       - key: AP_ACCESS_TOKEN
         generateValue: true
+      - key: AP_REQUIRE_HUMAN_APPROVAL
+        value: "1"
+      - key: AP_APPROVAL_LIMIT_INR
+        sync: false
+      - key: AP_MANAGER_TOKEN
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
 databases:

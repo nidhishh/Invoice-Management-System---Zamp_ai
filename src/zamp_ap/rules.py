@@ -6,6 +6,38 @@ from datetime import datetime, timezone, timedelta, date
 from zamp_ap.procurement import D, money, number, balances, key, receipt, normalize, authorized
 from zamp_ap.reader import numbers
 
+import re
+
+def normalise_name(name):
+    text=' '.join(re.findall(r'[^\W_]+',str(name).casefold()))
+    text=re.sub(r'\blimited liability partnership\b','llp',text)
+    return ' '.join({'private':'pvt','limited':'ltd'}.get(w,w) for w in text.split())
+
+GST=re.compile(r'\b(CGST|SGST|UTGST|IGST)\b',re.I)
+AMOUNT=r'((?:\d+|\d{1,3}(?:,\d{2,3})*,\d{3})(?:\.\d{1,2})?)'
+
+def parse_gst(text):
+    match=re.fullmatch(r'\s*'+GST.pattern+r'\s*(?:@?\s*\(?\d+(?:\.\d+)?\s*%\)?)?\s*:?\s*(?:INR|₹)?\s*'+AMOUNT+r'\s*',text,re.I)
+    if match: return match[1].upper(),money(match[2].replace(',',''))
+
+def tax_evidence(r):
+    rows=[row['text'] for row in r.get('ocr_rows',[]) if GST.search(row['text'])]
+    claims=[text for text in r['components'] if GST.search(text)]
+    if not rows and not claims: return None
+    found={}
+    for text in rows:
+        pair=parse_gst(text)
+        if not pair or pair[0] in found: return False
+        found[pair[0]]=pair[1]
+    if len(set(map(parse_gst,claims)))!=len(claims) or any(parse_gst(text) not in found.items() for text in claims): return False
+    for row in r.get('ocr_rows',[]):
+        total=re.fullmatch(r'\s*(?:total\s+(?:tax|gst)|tax\s+total|gst\s+total|tax|gst)\s*(?:\(?\d+(?:\.\d+)?%\)?)?\s*:?\s*(?:INR|₹)?\s*'+AMOUNT+r'\s*',row['text'],re.I)
+        if total and money(total[1].replace(',',''))!=sum(found.values()): return False
+    if set(found)!={'IGST'} and not (set(found) in ({'CGST','SGST'},{'CGST','UTGST'}) and len(set(found.values()))==1):
+        return False
+    r['validated_components'].extend(claims)
+    return sum(found.values())
+
 def cash(p):
     return f"₹{D(p)/100:,.2f}"
 
@@ -59,7 +91,11 @@ def review(state,r,now,advance=None):
     # Never auto-clear an image-only scan read by a single OCR engine without an independent second read.
     if r.get('single_reader'):
         check('Dual-reader check',False,'Only one reader supplied the evidence. Enable Gemini for a second reading and verify the printed values.')
+    r['validated_components']=[]
+    gst=tax_evidence(r)
+    derived=gst is not None and gst is not False and not e['tax']['value']
     for k,f in e.items():
+        if k=='tax' and derived: continue
         if read(k) is None and not (k.endswith(('.po','.receipt')) and not f['value']):
             check('Reading · '+k,None,f"Verify {f['value'] or 'missing value'} against the PDF")
     # Accept ISO dates as well as common printed formats (e.g., "Aug 31, 2013").
@@ -69,7 +105,7 @@ def review(state,r,now,advance=None):
     check('Currency',read('currency')=='INR','Expected INR · read '+str(read('currency')))
     vendor=next((v for v in data['Vendors'] if v['identity_reference']==read('identity')),None)
     vid=vendor['vendor_id'] if vendor else ''
-    check('Supplier',bool(vendor and vendor['status'].lower()=='approved' and vendor['legal_name'].casefold()==str(read('supplier')).casefold()),
+    check('Supplier',bool(vendor and vendor['status'].lower()=='approved' and read('supplier') and normalise_name(vendor['legal_name']) and normalise_name(vendor['legal_name'])==normalise_name(read('supplier'))),
           f"{read('supplier')} · {read('identity')} · "+(vendor['status']+' / '+vendor['legal_name'] if vendor else 'Unknown identity'))
     check('Buyer',any(p['buyer_id']==read('buyer') and p['vendor_id']==vid for p in data['PO_Lines']),f"Billed to {read('buyer')} · must match the supplier’s order")
     inv=normalize(read('invoice') or '')
@@ -92,6 +128,11 @@ def review(state,r,now,advance=None):
             if key(h)==key(p) and p['vendor_id']==vid and p['buyer_id']==read('buyer')
             and p['item_code']==get('code') and p['unit']==get('unit')
             and (not get('po') or p['po_id']==get('po')) and (not get('receipt') or h['receipt_id']==get('receipt'))]
+        link=r.get('links',{}).get(str(i))
+        if link:
+            candidates=[(p,h) for p,h in candidates if not e[f'{i}.po']['value'] and not e[f'{i}.receipt']['value']
+                        and key(p)==(link['po'],link['order_line']) and receipt(h)==(link['receipt'],link['receipt_line'])
+                        and state['version']==link['version']]
         matches[i]=candidates
         row={k:e[f'{i}.{k}']['value'] for k in ('code','description','qty','rate','basis','percent','po','receipt')}
         comparison.append(row)
@@ -129,7 +170,7 @@ def review(state,r,now,advance=None):
             continue
         p,h=candidates[0]
         k,b=key(p),receipt(h)
-        link='Explicit' if get('po') and get('receipt') else 'Inferred'
+        link='Confirmed' if link else 'Explicit' if get('po') and get('receipt') else 'Inferred'
         check(label+link,True,f"{get('code')} · {get('description')} ↔ {p['description']} · {k[0]} ordered {p['ordered_qty']} · {b[0]} received {h['counted_qty']} on {h['received_on']} · billed {D(h['counted_qty'])-rec[b]} previously")
         check(label+'Tax',None if pct is None else pct==D(p['tax_rate']),f"{pct}% billed / {p['tax_rate']}% agreed")
         for term in data['Terms']:
@@ -152,11 +193,35 @@ def review(state,r,now,advance=None):
         comparison[i-1].update(delta=delta,diff=diff,net_rate=str(D(net)/100/q),gross_delta=money(total)-authorized(p,q))
         positive+=max(delta,0)
         alloc.append(dict(claim_id=r['claim'],vendor_id=vid,invoice_number=read('invoice'),po_id=k[0],line_id=k[1],receipt_id=b[0],receipt_line_id=b[1],qty=str(q),ppv=str(D(delta)/100),po_gross=str(D(authorized(p,q))/100),gross=str(total),net=str(D(net)/100),tax=str(total-D(net)/100),positive_variance=str(D(max(delta,0))/100)))
+    if gst is not None:
+        consistent=all_net and all_gross and gst is not False and gst==gross_sum-net_sum
+        check('GST components',consistent and (derived or (read('tax') is not None and money(read('tax'))==gst)),
+              'Verify GST components against the PDF' if gst is False else 'PDF component total '+cash(gst))
+    r['round_off_paise']=0
+    if all_gross and read('gross') is not None:
+        diff=money(read('gross'))-gross_sum
+        if abs(diff)<=100: r['round_off_paise']=diff
+        printed=[x['text'] for x in r.get('ocr_rows',[]) if re.search(r'\bround[\s-]*off\b',x['text'],re.I)]
+        if printed:
+            parsed=[re.fullmatch(r'\s*round[\s-]*off\s*:?\s*([+-]?)\s*(?:₹|INR)?\s*'+AMOUNT+r'\s*',x,re.I) for x in printed]
+            check('Printed rounding',len(parsed)==1 and bool(parsed[0]) and money(parsed[0][1]+parsed[0][2].replace(',',''))==diff,'Check printed adjustment against '+cash(diff))
+        for text in r['components']:
+            pattern=r'\s*round\s*off\s*:?\s*([+-]?)\s*(?:₹|INR)?\s*'+AMOUNT+r'\s*'
+            m=re.fullmatch(pattern,text,re.I)
+            if m and abs(diff)<=100 and money(m[1]+m[2].replace(',',''))==diff and any(text.strip()==row['text'].strip() for row in r.get('ocr_rows',[])):
+                r['validated_components'].append(text)
     for name,amount,valid in [('net',net_sum,all_net),('gross',gross_sum,all_gross),('tax',gross_sum-net_sum,all_gross and all_net)]:
         v=read(name)
+        if name=='gross' and r['round_off_paise']:
+            check('Invoice gross',True,f"Line total {cash(amount)} with round-off {cash(r['round_off_paise'])} equals {v}")
+            continue
+        if name=='tax' and derived:
+            check('Invoice tax',valid and gst==amount,'From verified GST components '+cash(gst))
+            continue
         check('Invoice '+name,amount==money(v) if valid and v is not None else None,f"Printed {v} · "+('calculated '+cash(amount) if valid else 'requires readable lines'))
     advances.reconcile(state,r,alloc,usage,check,cash)
-    r['due_paise']=gross_sum-sum(a['paise'] for a in r['advances'])
+    r['due_paise']=gross_sum+r['round_off_paise']-sum(a['paise'] for a in r['advances'])
+    if r['due_paise']<0: check('Amount due',False,'Deductions exceed invoice total')
     if state.get('sync_error'): check('Procurement sync',False,state['sync_error'])
     if r.get('link_hold'): check('Email linkage',False,r['link_hold'])
     if r.get('parent') and state['runs'][r['parent']]['status'] in ('Rejected','Superseded'):

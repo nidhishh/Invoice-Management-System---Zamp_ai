@@ -10,7 +10,7 @@
 <div style="overflow:auto"><table><thead><tr><th>Balance</th><th>Before</th><th>After</th></tr></thead><tbody>
 {% for name,u in a.usage.items() %}<tr><td>{{name}}</td><td>{{display(u.unit,u.available)}}</td><td><b>{{display(u.unit,D(u.available)-D(u.requested))}}</b></td></tr>{% endfor %}
 </tbody></table></div>
-{% if a.advances %}<b>Net payable {{cash(a.due_paise)}}</b>{% endif %}
+{% if a.round_off_paise %}<p>Round-off {{cash(a.round_off_paise)}}</p>{% endif %}<b>Net payable {{cash(a.due_paise)}}</b>
 <p>Records approval only — no payment sent.</p>
 <div class="row"><a class="link" href="/runs/{{a.id}}">Inspect invoice</a><button class="secondary" type="button" data-close>Cancel</button><button type="button" class="primary" data-confirm>Confirm approval</button></div>
 </form></dialog>

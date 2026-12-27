@@ -10,6 +10,7 @@ __pycache__/
 *.webm
 # Local backup archives and demo recordings kept outside Git history
 local_artifacts/
+eval/unseen/
 # Excel and Microsoft Office temporary lock files
 ~$*
 # Test, coverage, build, and OS metadata artifacts

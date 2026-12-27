@@ -55,7 +55,7 @@ def post(s,r,actor,key,reason='',automatic=False):
     r['audit_hash']=audit(r)
 
 def audit(r):
-    data={k:r.get(k) for k in ('id','claim','hash','snapshot','decision','alloc','advances','checks','records','evidence','events')}
+    data={k:r.get(k) for k in ('id','claim','hash','snapshot','decision','alloc','advances','checks','records','evidence','events','round_off_paise','due_paise','links','case')}
     return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 def settle(s):
@@ -84,7 +84,7 @@ def issue(r):
     if r.get('link_hold'): return ('Match reply','AP','The reply has no unique parent. Check the thread and supplier before linking it.')
     if any(k.startswith(('Reading','Dual-reader')) for k in bad): return ('Verify reading','AP','The readers could not verify every field. Check the highlighted source before correcting a transcription.')
     if any(k.endswith('Net price') for k in bad):
-        row=next((x for x in r['comparison'] if x.get('delta')),{} )
+        row=next(x for i,x in enumerate(r['comparison'],1) if any(k.startswith(f'Line {i} ') and k.endswith('Net price') for k in bad))
         return ('Verify rate','Supplier',f"Billed net rate {row.get('net_rate','unknown')} differs from the agreed {row.get('po_rate','unknown')} per unit. Ask the supplier to correct the invoice or provide supporting terms.")
     if any(k.endswith('Order and receipt') or k.startswith('Receipt ') for k in bad):
         if r.get('records',{}).get('orders'):
@@ -123,24 +123,11 @@ def impact(runs,work):
     current=[r for r in runs if not r.get('child') and r['status']!='Processing']
     auto=sum(bool(r.get('decision',{}).get('automatic') or r['status']=='Duplicate blocked')
              and not r.get('parent') and not r.get('recalls') for r in current)
-    seen=set()
-    protected=0
-    for r in runs:
-        if r['status']=='Duplicate blocked':
-            k=(r.get('vendor'),field(r,'invoice'))
-            if k not in seen and r['evidence']['gross']['verified'] and field(r,'currency')=='INR':
-                protected+=gross(r)
-                seen.add(k)
-        elif r.get('verified_overcharge') and r['status'] in ('Needs review','Rejected','Superseded'):
-            k=r['claim']
-            if k not in seen:
-                protected+=money(r['verified_overcharge'])
-                seen.add(k)
-    return dict(rate=round(100*auto/max(1,len(current))),protected=cash(protected),minutes=auto*3,
+    return dict(rate=round(100*auto/max(1,len(current))),
         needs=sum(v['mine'] for v in work.values()),waiting=sum(v['waiting'] for v in work.values()),
         erp=sum(r['status']=='Approved' for r in runs))
 
-COLUMNS='invoice_id supplier POs GRNs net GST PPV advance_deducted net_payable approver policy_rule audit_hash claim_id approved_at'.split()
+COLUMNS='invoice_id supplier POs GRNs net GST PPV advance_deducted net_payable approver policy_rule audit_hash claim_id approved_at round_off'.split()
 def export(s,fmt):
     rows=[]
     for r in s['runs'].values():
@@ -152,7 +139,7 @@ def export(s,fmt):
         d=r['decision']
         vals=[field(r,'invoice'),field(r,'supplier'),refs('po_id'),refs('receipt_id'),total('net'),total('tax'),total('ppv'),
               format(D(sum(a['paise'] for a in r.get('advances',[])))/100,'.2f'),format(D(r['due_paise'])/100,'.2f'),
-              d['actor'],d['reason'] if d.get('automatic') else 'Manual',r.get('audit_hash') or audit(r),r['claim'],d['time']]
+              d['actor'],d['reason'] if d.get('automatic') else 'Manual',r.get('audit_hash') or audit(r),r['claim'],d['time'],format(D(r.get('round_off_paise',0))/100,'.2f')]
         rows.append(dict(zip(COLUMNS,vals)))
     if fmt=='json': return json.dumps(rows,ensure_ascii=False,indent=2)
     buf=io.StringIO(newline='')
@@ -183,9 +170,16 @@ def morning(sid,s,q):
 
 def follow(s,r,action,f,demo,require):
     from zamp_ap import intake
+    if action=='responded':
+        follow=r.get('followup',{})
+        require(follow.get('state')=='dispatched' and f.get('reason','').strip(),'Record the response')
+        follow.update(state='responded',response=f['reason'].strip())
+        r['events'].append([now(),'Response from '+follow['to']+' / '+follow['response']])
+        return
     if action=='resume':
+        if r.get('followup'): r.setdefault('resolved',[]).append(dict(r['followup'],state='resolved'))
         r.pop('followup',None)
-        r['events'].append([now(),'Returned to AP for review'])
+        r['events'].append([now(),'Follow-up resolved. Returned to AP for review'])
         return
     target=f.get('to')
     require(target in ('Supplier','Receiving','Procurement'),'Select a recipient')

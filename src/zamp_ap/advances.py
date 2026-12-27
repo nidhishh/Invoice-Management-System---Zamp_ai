@@ -39,6 +39,7 @@ def reconcile(state,r,alloc,usage,check,cash):
         printed[item[0]]=item[1]
     proposed={}
     for text in r['components']:
+        if text in r.get('validated_components',[]): continue
         item=parse(text)
         if not item:
             check('Additional component',False,f'{text} · verify terms and proof')

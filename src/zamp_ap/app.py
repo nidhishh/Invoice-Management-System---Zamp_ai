@@ -11,7 +11,7 @@ from zamp_ap.paths import ENV_FILE, SECRET_FILE, STATIC_DIR, SAMPLES_DIR, TEMPLA
 from zamp_ap.storage import workspace,document,initialize,transaction
 from zamp_ap.procurement import imported,balances,D,key as po_key,receipt
 from zamp_ap.rules import refresh,cash
-from zamp_ap import worker, release_checks, reader, pipeline, advances, intake, sources, mailbox_sync, sheet_agent
+from zamp_ap import agent, worker, release_checks, reader, pipeline, advances, intake, sources, mailbox_sync, sheet_agent
 import threading, time
 from time import perf_counter
 from zamp_ap.procurement import money,seeded
@@ -95,7 +95,7 @@ def approval_route(r,central,s):
     if central:
         limit=central_policy()
         if limit is None: return 'Policy missing'
-        if sum(money(a['gross']) for a in r['alloc'])>limit:
+        if worker.gross(r)>limit:
             return 'AP manager' if 'AP manager' in credentials() else 'Policy missing'
         return 'AP executive'
     return 'AP manager' if worker.authority(s,r)==worker.FIN else 'AP executive'
@@ -128,7 +128,7 @@ def problem(req,exc):
     return HTMLResponse(f'<main style="font:18px system-ui;margin:10%">{escape(str(exc.detail))}<p><a href="/">Return to invoice desk</a></p></main>',status_code=exc.status_code)
 
 def expire(r):
-    if r['status']=='Processing' and (datetime.now(timezone.utc)-datetime.fromisoformat(r['events'][-1][0])).total_seconds()>180:
+    if r['status']=='Processing' and (datetime.now(timezone.utc)-datetime.fromisoformat(r.get('started',r['events'][-1][0]))).total_seconds()>180:
         pipeline.fail(r,'Interrupted')
         r['events'].append([now(),'Interrupted · retry the reader'])
 
@@ -195,13 +195,29 @@ def view(request:Request,rid:str=''):
     for job in runs:
         route=routes[job['id']]
         item=work[job['id']]
+        case=job.get('case')
+        if case and job['status']=='Needs review' and not item['waiting']:
+            if case['context']==agent.context(s,job)[0]:
+                item.update(case=case,target=case['target'],why=case['reason'])
+                if case.get('proposal'): item['action']='Confirm order link'
+                elif case.get('draft') and case['target']=='Procurement': item['action']='Ask procurement'
+            else: item.update(why='Evidence changed. Refresh the recommendation.')
         if route:
             item.update(mine=route==actor,owner=worker.FIN if route=='AP manager' else 'AP' if route=='AP executive' else route)
             if route=='Policy missing': item.update(action='Configure approval authority',bucket='Exceptions',mine=actor=='AP executive')
             elif route=='Waiting': item.update(bucket='Waiting',waiting=True,action='Check response')
-            elif route!=actor and not job.get('competition'): item['action']='Assigned to '+item['owner']
+            elif route!=actor: item.update(action='Assigned to '+item['owner'],waiting=True,bucket='Waiting')
+        if item['bucket']=='Exceptions' and not item['mine'] and not item['waiting'] and actor=='AP manager':
+            item.update(bucket='Waiting',waiting=True)
+        item['excess']=sum(max(0,x.get('gross_delta',0)) for x in job.get('comparison',[])) if job.get('verified_overcharge') else 0
+        item['summary']={'Ready':'Matched within policy','Failed':'Reading failed','Processing':'Checking PDF',
+                         'Duplicate blocked':'Previously approved','Approved':'Recorded for export',
+                         'Superseded':'Replaced by revision','Rejected':'Claim rejected'}.get(job['status'],item['why'].split('. ')[0])
+        if job.get('competition'): item['summary']='Claims exceed available balance'
+        if route=='Policy missing': item['summary']='Approval policy or manager credential missing'
+        if item['waiting']: item['summary']='Awaiting '+item['owner']
     owned={a['id'] for a in runs if work[a['id']]['mine']}
-    runs.sort(key=lambda a:a['id'] not in owned)
+    runs.sort(key=lambda a:(a['id'] not in owned,work[a['id']]['bucket']!='Ready'))
     next_run=next((item for item in runs if item!=r and item['id'] in owned),None)
     return HTMLResponse(env.get_template('desk.html').render(work=work,human_only=worker.human_only(),ap_cap=central_policy(),policy=worker.policy(s),display_role=display_role,
         impact=worker.impact(runs,work),task=work[rid] if r else {},can_approve=r and routes[rid]==actor,routes=routes,owned=owned,actor=actor,next_run=next_run,changed=request.query_params.get('changed'),s=s,r=r,runs=runs,
@@ -223,13 +239,32 @@ def source(request:Request,rid:str,page:int=0):
         return Response(reader.render(raw,page-1),media_type='image/png')
     return Response(raw,media_type='application/pdf',headers={'Content-Disposition':'attachment; filename="source.pdf"'})
 
+def investigate(sid,rid,expected):
+    with workspace(sid) as (s,_):
+        r=find(s,rid)
+        refresh(s)
+        if r['status']!='Needs review' or stamp(r)!=expected: return
+        token,pending=agent.context(s,r)
+        snapshot=copy.deepcopy(r)
+    result=agent.investigate(snapshot,token,pending,document(sid,snapshot['hash']),worker.issue(snapshot),gemini_enabled())
+    with workspace(sid) as (s,_):
+        r=find(s,rid)
+        refresh(s)
+        if stamp(r)!=expected or agent.context(s,r)[0]!=token: return
+        if r.get('case'): r.setdefault('past_cases',[]).append(r['case'])
+        r['case']=result
+        r['events'].append([now(),result['mode']+' / '+result['state']])
+
 def process(sid,rid,attempt):
+    deadline=time.monotonic()+180
     clock=perf_counter()
     def stage(index,msg,**updates):
         nonlocal clock
         with workspace(sid) as (s,_):
             r=find(s,rid)
             require(r['attempt']==attempt and r['status']=='Processing','Old run')
+            if not index: r['started']=now()
+            if time.monotonic()>=deadline: raise TimeoutError('Processing deadline')
             r.update(updates)
             elapsed=perf_counter()-clock if index else (datetime.now(timezone.utc)-datetime.fromisoformat(r['events'][-1][0])).total_seconds()
             pipeline.finish(r['stages'],index,elapsed,msg)
@@ -250,14 +285,14 @@ def process(sid,rid,attempt):
         has_text=bool(text_pages)
         mixed=0<len(text_pages)<count
         # Run independent extraction/OCR first so image-only scans can be parsed without Gemini.
-        raw_rows=reader.independent(raw)
+        raw_rows=reader.independent(raw,deadline=deadline)
         ocr_rows=reader.ocr_lines(raw_rows)
         # Label text-layer extraction vs Tesseract OCR so reviewers know which engine produced the lines.
         ocr_source='PDF text layer' if has_text else ('Tesseract OCR' if ocr_rows else 'No OCR available')
         if mixed: ocr_source='PDF text + scan'
         single_reader=False
         if ai:
-            result=reader.model(raw,count)
+            result=reader.model(raw,count,deadline=deadline)
         elif has_text:
             label='Local PDF'
             result=reader.local(pdf)
@@ -291,6 +326,7 @@ def process(sid,rid,attempt):
                 nonlocal clock
                 pipeline.finish(r['stages'],next_index-1,perf_counter()-clock,'Checked')
                 clock=perf_counter()
+            if time.monotonic()>=deadline: raise TimeoutError('Processing deadline')
             r['status']='Needs review'
             refresh(s,r,advance)
             r['stages'][5]['duration_ms']=round((perf_counter()-clock)*1000,2)
@@ -299,6 +335,8 @@ def process(sid,rid,attempt):
             r['events'].append([now(),'Review complete · '+r['status']])
             r['route_on_read']=sid!=sources.CENTRAL and not worker.policy(s)['strict']
             worker.settle(s)
+            investigate_stamp=stamp(r) if r['status']=='Needs review' else None
+        if investigate_stamp: investigate(sid,rid,investigate_stamp)
     except Exception as ex:
         with workspace(sid) as (s,_):
             r=find(s,rid)
@@ -345,6 +383,8 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
     if action=='logout':
         request.session.clear()
         return RedirectResponse('/',303)
+    if (actor or request.session.get('demo_role'))=='AP manager' and action in ('accept-link','investigate','responded','dispatch','draft','corrections'):
+        raise HTTPException(403,'AP executive required')
     if actor=='AP manager' and action not in ('approve','reject','policy'):
         raise HTTPException(403,'Use an AP executive account to manage intake and exceptions.')
     if action in ('connect','sync','backfill'):
@@ -372,6 +412,18 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
         require(len(raw)<=8000000 and file.filename not in files,'Each file must have a unique name and be under 8 MB')
         files[file.filename]=raw
     sig=digest(str((action,rid,sorted((k,v) for k,v in f.items() if k!='files'),[(n,digest(v)) for n,v in files.items()])).encode())
+    if action=='imports' and not rid:
+        with workspace(sid) as (state,_):
+            require(sid!=sources.CENTRAL or not sources.source_name(),'Manage the connected source instead')
+            if key in state['requests']:
+                old,url=state['requests'][key]
+                require(sig==old,'This request key was already used.')
+                return redirect(request,url)
+            baseline=(state['version'],copy.deepcopy(state['posted']),state.get('applied',[]))
+        try:
+            data,import_report=sheet_agent.ingest(files,copy.deepcopy(baseline[1]))
+        except Exception as ex:
+            raise HTTPException(422,'Import cancelled. Check the base tables and optional advances. '+str(ex)[:180])
     with workspace(sid) as (s,q):
         reviewer=actor or s['reviewer']
         if key in s['requests']:
@@ -385,7 +437,24 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             if f.get('stamp')!=stamp(r):
                 return RedirectResponse('/runs/'+rid+'?changed=1',303)
         reason=f.get('reason','').strip()
-        if action=='policy' and not rid:
+        if action in ('investigate','accept-link') and rid:
+            require(r['status']=='Needs review' and not r.get('requested') and
+                    r.get('followup',{}).get('state')!='dispatched','Return this invoice to review first')
+            if action=='investigate':
+                background.add_task(investigate,sid,rid,stamp(r))
+            else:
+                case=r.get('case',{})
+                link=case.get('proposal')
+                require(reason and link and case['state']=='awaiting confirmation' and
+                        case['context']==agent.context(s,r)[0] and link==agent.unique(r,link['line']),
+                        'Confirm a current unique proposal with a reason. Investigate again if balances changed.')
+                r.setdefault('links',{})[str(link['line'])]=dict(link,version=s['version'])
+                r['manual_only']=True
+                case['state']='confirmed'
+                r['events'].append([now(),f"{reviewer} linked line {link['line']} to {link['po']} / {link['receipt']} · {reason}"])
+                refresh(s)
+                if r['status']=='Needs review': background.add_task(investigate,sid,rid,stamp(r))
+        elif action=='policy' and not rid:
             if sid==sources.CENTRAL or worker.human_only(): raise HTTPException(403,'Approval settings are locked by the workspace configuration.')
             p=worker.policy(s)
             if f.get('toggle'): p['strict']=not p['strict']
@@ -396,14 +465,24 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
                 p.update(limit=low,finance=high)
             s['policy']=p
             s.setdefault('policy_history',[]).append([now(),reviewer,p.copy()])
+        elif action=='example-link' and not rid:
+            require(sid!=sources.CENTRAL and s['dataset']=='Synthetic procurement','Demo workspace only')
+            from zamp_ap.samples import invoice
+            qty=f.get('qty')
+            require(qty in ('10','25'),'Choose a demo quantity')
+            buf=io.BytesIO()
+            invoice(buf,'DEMO-'+qty,[('','',int(qty))])
+            rid=intake.create(sid,s,q,'missing-references.pdf',buf.getvalue())
+            s['runs'][rid]['demo']=True
+            background.add_task(process,sid,rid,1)
         elif action=='morning' and not rid:
             require(sid!=sources.CENTRAL and not s['runs'] and s['dataset']=='Synthetic procurement','Reset Demo first for fresh balances.')
             for job in worker.morning(sid,s,q): background.add_task(process,sid,job,1)
         elif action=='recall' and rid:
             require(r['status']=='Approved' and r['decision'].get('automatic') and reason,'Choose an STP approval and give a reason')
             worker.recall(s,r,reason,reviewer)
-        elif action in ('draft','dispatch','resume') and rid and not (action=='resume' and r.get('requested')):
-            require((r['status']=='Needs review' or (action=='resume' and r['status']=='Ready')) and not r.get('child'),'Only open exceptions can be followed up')
+        elif action in ('draft','dispatch','resume','responded') and rid and not (action=='resume' and r.get('requested')):
+            require((r['status']=='Needs review' or (action in ('resume','responded') and r['status']=='Ready')) and not r.get('child'),'Only open exceptions can be followed up')
             worker.follow(s,r,action,f,sid!=sources.CENTRAL and r.get('demo'),require)
         elif action=='sample-mail':
             require(sid!=sources.CENTRAL,'Demo only')
@@ -440,9 +519,8 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             r['events'].append([now(),reviewer+' confirmed email linkage · '+reason])
         elif action=='imports' and not rid:
             require(sid!=sources.CENTRAL or not sources.source_name(),'Manage the connected source instead')
+            require(baseline==(s['version'],s['posted'],s.get('applied',[])),'Balances changed during import. Retry with current records.')
             try:
-                # Use sheet_agent to support both clean canonical templates and messy multi-file company directories.
-                data,import_report=sheet_agent.ingest(files,s['posted'])
                 advances.remaining(s,data)
             except Exception as ex:
                 raise HTTPException(422,'Import cancelled. Check the base tables and optional advances. '+str(ex)[:180])
@@ -468,7 +546,7 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             background.add_task(process,sid,rid,1)
         elif action=='retry' and rid:
             require(r['status']=='Failed','Only failed runs can retry')
-            r.update(status='Processing',attempt=r['attempt']+1,stages=pipeline.start())
+            r.update(status='Processing',attempt=r['attempt']+1,stages=pipeline.start(),started=now())
             r['events'].append([now(),'Retry requested'])
             background.add_task(process,sid,rid,r['attempt'])
         elif action=='corrections' and rid:
@@ -479,6 +557,8 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             revision=copy.deepcopy(r)
             revision.update(id=new,parent=rid,status='Needs review',manual_only=True)
             revision.pop('followup',None)
+            revision.pop('links',None)
+            revision.pop('case',None)
             value=f.get('value','').strip()
             page=int(f['page']) if f.get('page','').isdigit() else 0
             require(0<page<=r['pages'] and 0<len(value)<=256 and f.get('confirmed'),'Check the source page and confirm the printed value')
@@ -487,6 +567,8 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             r.update(status='Superseded',child=new)
             s['runs'][new]=revision
             rid=new
+            refresh(s)
+            if revision['status']=='Needs review': background.add_task(investigate,sid,rid,stamp(revision))
         elif action in ('approve','reject') and rid:
             require(r['status'] in ('Ready','Needs review','Duplicate blocked'),'This review is closed')
             route=approval_route(r,sid==sources.CENTRAL,s)
@@ -510,6 +592,8 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
                 r['decision']=dict(actor=reviewer,time=now(),reason=reason,key=key,route=route)
                 r['events'].append([now(),'Rejected by '+reviewer])
         else: raise HTTPException(404,'Unknown operation')
+        if rid and action not in ('uploads','sample-mail','example-link'):
+            s.setdefault('interventions',[]).append(dict(run=rid,claim=s['runs'][rid]['claim'],actor=reviewer,action=action,time=now()))
         refresh(s)
         url='/' if action=='approve' and f.get('origin')=='queue' else ('/runs/'+rid if rid else '/')
         s['requests'][key]=[sig,url]

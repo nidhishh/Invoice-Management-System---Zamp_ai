@@ -21,26 +21,24 @@
 <button class="primary">Save thresholds</button></form>{% endif %}{% endif %}</div></dialog>
 <div class="metrics impact card">
 {% for label,value,tab,hint in [
-('Needs you',impact.needs,'Open','Actions assigned to you'),
-('Exceptions',work.values()|selectattr('bucket','equalto','Exceptions')|list|length,'Exceptions','Invoices with unresolved findings'),
-('Ready for approval',work.values()|selectattr('bucket','equalto','Ready')|list|length,'Ready','All invoices awaiting sign-off'),
-('Waiting',impact.waiting,'Waiting','Outstanding follow-ups'),
-('Ready for ERP',impact.erp,'Ready for ERP','Approved ledger entries'),
-('Touchless rate',impact.rate|string ~ '%','All','Automatic approvals and duplicate blocks divided by completed intake cases. Revisions count once.')] %}
+('Ready to approve',work.values()|selectattr('bucket','equalto','Ready')|selectattr('mine')|list|length,'Ready','Assigned to you and ready for confirmation'),
+('Needs your decision',work.values()|selectattr('bucket','equalto','Exceptions')|selectattr('mine')|list|length,'Exceptions','Review evidence and resolve exceptions'),
+('Waiting on others',impact.waiting,'Waiting','Follow-ups and approvals assigned to others')] %}
 <button data-filter="{{tab}}" title="{{hint}}"><small>{{label}}</small><strong>{{value}}</strong></button>{% endfor %}</div>
+{% if not policy.strict %}<small>Automatically approved or duplicate blocked · {{impact.rate}}% of processed claims</small>{% endif %}
 <section class="card history mt-5" id="history">
-<div class="row pad flex-wrap gap-3"><h2><span id="list-title">Needs you</span> <span class="count" id="count">{{runs|length}}</span></h2>
+<div class="row pad flex-wrap gap-3"><h2><span id="list-title">My inbox</span> <span class="count" id="count">{{runs|length}}</span></h2>
 <label class="search">{{icon('search')}}<input type="search" id="query" placeholder="Search invoice or supplier" aria-label="Search invoices"></label></div>
-<div class="filters">{% for k in ['Open','Exceptions','Ready','Waiting','Ready for ERP','Duplicate blocked','All'] %}<button class="pill" aria-pressed="{{'true' if loop.first else 'false'}}" data-filter="{{k}}">{{'Needs you' if k=='Open' else labels.get(k,k)}}</button>{% endfor %}</div>
+<div class="filters">{% for k in ['Open','Ready','Exceptions','Waiting','History','Ready for ERP','All'] %}<button class="pill" aria-pressed="{{'true' if loop.first else 'false'}}" data-filter="{{k}}">{{{'Open':'My inbox','Ready':'Ready to approve','Exceptions':'Needs your decision','Waiting':'Waiting on others'}.get(k,k)}}</button>{% endfor %}</div>
 <div id="erp" hidden class="pad actions"><strong>Export ERP posting batch</strong><a class="primary" href="/erp/csv">CSV</a><a class="secondary" href="/erp/json">JSON</a><small>Current approvals only. No payment or ERP write.</small></div>
-<div class="scroll"><table><thead><tr><th>Action / invoice</th><th>Supplier</th><th>Owner</th><th class="num">Amount</th><th class="num">At risk</th><th>Age</th><th>Decision</th></tr></thead>
+<div class="scroll"><table><thead><tr><th>Action / invoice</th><th>Supplier</th><th>Owner</th><th class="num">Amount</th><th class="num">Gross excess</th><th>Age</th><th>Decision</th></tr></thead>
 <tbody>{% for a in runs %}{% set e=a.get('evidence',{}) %}{% set w=work[a.id] %}
 <tr class="run" data-status="{{a.status}}" data-bucket="{{w.bucket}}" data-mine="{{1 if w.mine else 0}}" data-waiting="{{'yes' if w.waiting else 'no'}}" data-url="/runs/{{a.id}}" {% if not w.mine and a.status!='Processing' %}hidden{% endif %}>
 <td><a class="link" href="/runs/{{a.id}}">{{w.action}}</a><small>{{e.invoice.value if e and e.invoice.value else a.name}}</small></td>
-<td>{{e.get('supplier',{}).get('value') or (a.get('mail') or {}).get('sender') or 'Unknown supplier'}}</td>
+<td>{{e.get('supplier',{}).get('value') or (a.get('mail') or {}).get('sender') or 'Unknown supplier'}}<small>{{w.summary}}</small></td>
 <td>{{w.owner}}{% if w.waiting and a.followup %}<small>Check {{a.followup.next_check[:16]|replace('T',' ')}} UTC</small>{% endif %}</td>
 <td class="num">{{amount(e.gross.value,e.currency.value) if e and e.gross.verified else 'Unknown'}}</td>
-<td class="num">{{cash(w.risk) if w.risk else 'Unknown' if w.bucket=='Exceptions' else '-'}}</td><td>{{w.age}}</td>
+<td class="num">{{cash(w.excess) if w.excess else '—'}}</td><td>{{w.age}}</td>
 <td>{% if w.bucket=='Ready' and w.mine and routes[a.id]==actor and not a.competition %}{% include 'queue_approval.html' %}
 {% elif w.waiting %}<span class="badge ready">Waiting</span><small>{{w.decision}}</small>
 {% elif a.competition and w.bucket=='Exceptions' %}<span class="badge needs">Contention</span>
@@ -51,6 +49,8 @@
 {% if not central %}<dialog id="demo" style="width:min(1000px,94vw)"><div class="pad"><div class="row"><h2>Demo workspace</h2><button data-close aria-label="Close">{{icon('x')}}</button></div><div class="row mt-6 mb-3"><h2>Sample invoices</h2><span class="muted text-xs">Synthetic data · Uses current balances</span></div>
 <div class="examples">{% for ref,title in [('42','Consolidated bill'),('43','Competing claim'),('44','Price variance'),('45-unfamiliar','Delivery ref only'),('46-scan','Scanned invoice')] %}
 <article class="card"><div class="flex gap-2 items-center">{{icon('file-text',16)}}<b>INV-{{ref[:2]}}</b></div><p>{{title}}</p><button data-demo="INV-{{ref}}.pdf">{{icon('play',13)}} Run Live</button></article>{% endfor %}</div>
+{% if s.dataset=='Synthetic procurement' %}<section class="card row pad mt-5"><div><h3>Missing PO and receipt</h3><p>Compare a single eligible order with two possible matches on fresh balances.</p></div>
+<form class="actions" method="post" action="/example-link">{{hidden()}}<button class="secondary" name="qty" value="25">25 units</button><button class="secondary" name="qty" value="10">10 units</button></form></section>{% endif %}
 <section class="card row pad mt-5"><div><h3>Clean supplier email</h3><p>Receive INV-42 as an email attachment. Check both orders and confirm approval.</p></div>
 <form method="post" action="/sample-mail">{{hidden()}}<input type="hidden" name="scenario" value="clean"><button class="secondary">{{icon('inbox')}} Simulate clean email</button></form></section>
 <section class="card row pad mt-5"><div><h3>Supplier correction walkthrough</h3><p>Receive a synthetic email with a price mismatch. Request a correction to try the linked reply.</p></div>

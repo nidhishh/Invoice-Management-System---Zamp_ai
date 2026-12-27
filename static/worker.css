@@ -1,11 +1,11 @@
 .actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
-.impact{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));overflow:hidden}
+.impact{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));overflow:hidden}
 .impact button{padding:18px 14px;text-align:left;border-right:1px solid var(--line)}
 .impact button:hover{background:#eff6ff}
 .impact button:last-child{border:0}
 .impact small{font-size:12px;font-weight:500}
 .impact strong{display:block;font-size:clamp(17px,1.55vw,26px);letter-spacing:-.04em;margin-top:5px;overflow-wrap:anywhere}
-.impact button:first-child strong,.impact button:nth-child(4) strong{color:var(--blue)}
+.impact button:first-child strong{color:var(--blue)}
 .actions input,.actions select,#settings input,.response textarea{border:1px solid var(--line);border-radius:7px;padding:8px;max-width:100%}
 .response{border-left:3px solid var(--blue)}
 .response textarea{width:100%}
@@ -13,3 +13,20 @@
 .history .run td:nth-child(2){max-width:195px;white-space:normal}
 @media(max-width:1150px){.impact{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:700px){.impact{grid-template-columns:repeat(2,1fr)}header .reader,header .workspace{display:none}}
+:root{--blue:#1d4ed8;--line:#e2e8f0}
+body{background:#f7f9fc;color:#0f172a;font-variant-numeric:tabular-nums}
+.primary{background:#1d4ed8}
+.impact button:nth-child(2) strong{color:#a16207}
+.impact button:nth-child(3) strong{color:#475569}
+.history .run td:nth-child(2){min-width:190px;max-width:290px;overflow-wrap:anywhere}
+.history .run small{display:block;white-space:normal;line-height:1.45;margin-top:4px}
+details>summary{cursor:pointer;font-size:14px;font-weight:600;padding:14px 16px;background:white;border-radius:9px;border:1px solid var(--line)}
+details[open]>summary{margin-bottom:8px}
+.response input:not([type=checkbox]){border:1px solid var(--line);border-radius:7px;padding:10px}
+.response{overflow-wrap:anywhere}
+.badge.ready{background:#eff6ff;color:#1d4ed8}
+.badge.approved{background:#ecfdf5;color:#047857}
+.badge.needs{background:#fffbeb;color:#92400e}
+.badge.rejected,.badge.duplicate{background:#fef2f2;color:#b91c1c}
+@media(min-width:1024px){.viewer{position:sticky;top:76px}}
+@media(max-width:700px){.impact{grid-template-columns:repeat(3,minmax(0,1fr))}.impact button{padding:10px 8px}}

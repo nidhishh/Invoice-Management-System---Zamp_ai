@@ -62,13 +62,13 @@ function applyFilters() {
   let total = 0;
   for (const row of all('.run')) {
     const matches = filter === 'Open' ? (row.dataset.mine==='1'||row.dataset.status==='Processing')
-      : filter === 'Waiting for supplier' ? row.dataset.waiting==='yes'
+      : filter === 'History' ? ['Approved','Superseded','Rejected','Duplicate blocked'].includes(row.dataset.status) : filter === 'Waiting' ? row.dataset.waiting==='yes'
       : filter === 'All' || filter===row.dataset.bucket;
     row.hidden = !matches || !row.textContent.toLowerCase().includes(q);
     if (!row.hidden) total++;
   }
   $('#empty').hidden = total > 0;
-  $('#list-title').textContent = filter==='Open' ? 'Needs you' : filter==='All' ? 'All invoices' : filter==='Ready' ? 'Ready for approval' : filter;
+  $('#list-title').textContent = ({Open:'My inbox',All:'All invoices',Ready:'Ready to approve',Exceptions:'Needs your decision',Waiting:'Waiting on others'})[filter] || filter;
   if (!total && all('.run').length) {
     const cleared=filter==='Open' && !q;
     $('#empty h3').textContent=cleared?'No open invoices':'No matching invoices';

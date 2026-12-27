@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from time import perf_counter
 
-names=['Intake','Blind AI Extraction','Independent PDF Verification','Vendor & Duplicate Check','3-Way PO/GRN Match','Price, Tax & History Rules']
+names=['Intake','Blind Extraction','Independent PDF Verification','Vendor & Duplicate Check','3-Way PO/GRN Match','Price, Tax & History Rules']
 
 def start():
     stages=[dict(name=name,status='pending',duration_ms=0,summary='Waiting') for name in names]
@@ -29,7 +29,7 @@ def check_stages(r):
         name=c['name']
         if name.startswith('Reading') or name in ('Invoice date','Goods','Dual-reader check'): i=2
         elif name in ('Supplier','Buyer','Duplicate risk'): i=3
-        elif name.startswith(('Order ','Receipt ','Value ')) or name.endswith(('Explicit','Inferred','Capacity','Order and receipt')): i=4
+        elif name.startswith(('Order ','Receipt ','Value ')) or name.endswith(('Explicit','Confirmed','Inferred','Capacity','Order and receipt')): i=4
         else: i=5
         groups[i].append(c)
     for i in range(2,6):

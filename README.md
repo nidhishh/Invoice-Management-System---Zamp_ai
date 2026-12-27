@@ -5,7 +5,7 @@
 [![Database](https://img.shields.io/badge/Database-SQLite%20%7C%20PostgreSQL-4169E1?logo=postgresql&logoColor=white)](docs/operations.md)
 [![AI & OCR](https://img.shields.io/badge/AI%20%26%20OCR-Gemini%20Vision%20%7C%20Tesseract-4285F4)](docs/technical-architecture.md)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind%20CSS-3.4.19-06B6D4?logo=tailwindcss&logoColor=white)](templates/app.css)
-[![Checks](https://img.shields.io/badge/Verified-55%20Tests%20%7C%2095%2F95%20Eval%20%7C%206%2F6%20Release-2EA44F)](#verification-testing--frontend-build)
+[![Checks](https://img.shields.io/badge/Verified-72%20Tests%20%7C%2095%2F95%20Eval%20%7C%206%2F6%20Release-2EA44F)](#verification-testing--frontend-build)
 
 An end-to-end accounts payable (AP) invoice review workspace that takes supplier invoices from **read-only Gmail intake or manual PDF upload**, extracts fields **blindly** without exposing purchasing data to the AI model, independently verifies every printed value against the PDF, runs **deterministic 3-way PO / GRN / advance matching**, and routes decisions to human AP reviewers with click-to-highlight evidence and read-only ERP batch export.
 
@@ -31,7 +31,8 @@ An end-to-end accounts payable (AP) invoice review workspace that takes supplier
 - **Blind AI Extraction + Independent Verification** — Sends rendered invoice pages to Gemini Vision (`gemini-3.5-flash-lite` default) with **zero PO, GRN, or vendor ledger data in the prompt**. Independently checks extracted fields and arithmetic with `pdfplumber` and deskewed Tesseract OCR, capturing word-level bounding boxes for click-to-highlight PDF evidence.
 - **Deterministic 3-Way Matching & Financial Controls** — Uses integer paise (`money`) and `Decimal` quantities (`D`) to prevent floating-point drift. Normalizes tax-inclusive vs tax-exclusive unit rates, enforces price variance tolerances (both `<= ₹2,000` and `<= 2%`), detects competing pending claims against shared receipt capacity, reconciles advance deductions, blocks normalized invoice duplicates, and commits approved allocations atomically.
 - **Sheet Ingestion Agent (`src/zamp_ap/sheet_agent.py`)** — Ingests both clean canonical 6-sheet Excel/CSV templates and messy multi-tab or multi-department company spreadsheet folders. Uses Gemini to infer schema mappings with a deterministic offline alias fallback and one-shot self-correction while skipping Excel temp locks (`~$*`) and unrelated workbooks (such as `Office_Budget_Dec.xlsx`).
-- **Human-in-the-Loop AP Workflow & Read-Only ERP Export** — Organizes invoices across 7 queue lanes with clear action verbs, supports 3-state `Waiting` follow-ups (separate from formal rejection), links same-thread supplier revisions (`INV-44` → `INV-44-R1`) automatically, attaches SHA-256 audit hashes, and exports approved batches as read-only CSV or JSON.
+- **Exception investigation** searches eligible orders, compares receipt capacity and prior allocations, and drafts clarification requests. Gemini can select read-only tools after extraction. Offline mode runs deterministic checks. Only AP can confirm a proposed link, and every check runs again before approval.
+- **Human approval and ERP export** keep approval separate from payment. Approved batches export to CSV or JSON with audit hashes and separate rounding, advance and payable values.
 
 > [!IMPORTANT]
 > **Safety Boundaries**
@@ -110,7 +111,7 @@ python -m venv .venv
 pip install -r requirements.txt
 
 # 3. Copy the environment template (leave keys blank for local SQLite demo mode)
-cp .env.example .env
+test -f .env || cp .env.example .env
 
 # 4. Run the FastAPI server with src/ on PYTHONPATH
 # PowerShell:
@@ -138,16 +139,24 @@ The app starts at [http://127.0.0.1:8765](http://127.0.0.1:8765) backed by Postg
 
 ## Interactive Demo Walkthrough & Sample Scenarios
 
+### Reproduce the missing-reference case
+
+Use a fresh synthetic workspace with `OCR_ONLY=1` and the default human approval setting. Open **Try demo → Missing PO and receipt**.
+
+1. Choose **25 units**. PO-A has 30 units available and PO-B has 20. Check the evidence, enter a reason, and confirm PO-A / R-A. The invoice should become Ready. No balance changes until a separate approval.
+2. Before approving, try **10 units**. Both orders qualify. Review the Procurement draft. Copying the text leaves the claim open.
+3. On a fresh workspace, open INV-44. The ₹2,360 gross excess includes ₹2,000 pre-tax variance. Record a supplier response or review a revised invoice. No email or payment is sent.
+
 ### Daily AP Queue Lanes
 
 | Lane | Purpose |
 |---|---|
-| **Needs you** | Actionable items requiring AP attention right now |
-| **Exceptions** | Price variances, missing evidence, scan holds, or competing claims |
-| **Ready for Approval** | Cleanly matched invoices awaiting explicit human sign-off |
-| **Waiting** | Open follow-ups to Suppliers, Receiving, or Procurement (keeps claim `pending`, separate from rejection) |
+| **My inbox** | Actionable items requiring AP attention right now |
+| **Needs your decision** | Price variances, missing evidence, scan holds, or competing claims |
+| **Ready to approve** | Cleanly matched invoices awaiting explicit human sign-off |
+| **Waiting on others** | Open follow-ups to Suppliers, Receiving, or Procurement (keeps claim `pending`, separate from rejection) |
 | **Ready for ERP** | Approved entries ready for read-only CSV/JSON batch export with SHA-256 audit hashes |
-| **Duplicate Blocked** | Confirmed duplicates matching an approved supplier + normalized invoice number |
+| **History** | Approved, rejected, superseded and duplicate-blocked invoices |
 | **All** | Full ledger history with links back to extracted fields and PDF highlights |
 
 Each row displays an action verb (`Ask receiving`, `Verify rate`, `Compare claims`, `Confirm invoice`), owner, invoice amount, amount at risk, age, and status. Under **Try demo**, **Morning AP Inbox · 6 PDFs** loads a 6-invoice batch and **Reset Demo** starts a fresh session.
@@ -226,21 +235,24 @@ By default, the app runs locally with **SQLite (`review.sqlite`)**, signed brows
 With your virtual environment active, run:
 
 ```bash
-# 1. Full unit & integration test suite (55 tests)
+# 1. Full unit & integration test suite (72 tests)
 python -m unittest discover -s tests -v
 
 # 2. Local synthetic extraction & verification benchmark (95/95 checks across 7 PDFs)
 python scripts/evaluate.py
+python scripts/eval_gemini.py --development
 
 # 3. Release regression checks (6/6 checks)
 python scripts/release_checks.py
 ```
 
 **Verified local baseline (27 Dec):**
-- **55/55 unit tests** passed (`tests/test_flow.py`, `tests/test_integrations.py`, `tests/test_decisions.py`) covering 3-way matching, contention, advances, Gmail OAuth polling, `"Not spam"` `labelAdded` auto-sync, pending clarification, approval routing, and Sheet Ingestion Agent messy-directory parsing.
+- **72/72 unit and integration tests** passed (`tests/test_flow.py`, `tests/test_integrations.py`, `tests/test_decisions.py`, `tests/test_agent.py`, `tests/test_reliability.py`) covering 3-way matching, contention, advances, Gmail OAuth polling, `"Not spam"` `labelAdded` auto-sync, pending clarification, approval routing, and Sheet Ingestion Agent messy-directory parsing.
 - **95/95 benchmark checks** matched across **7/7** synthetic PDFs (`scripts/evaluate.py`).
 - **6/6 release regression checks** passed (`scripts/release_checks.py`).
-- **Live sandbox verified:** `Gemini 3.5 Flash-Lite` and live Gmail OAuth (`vanzerltd@gmail.com` 15s polling + real emailed PDF) were verified locally.
+- **Development evaluation** on the same seven synthetic PDFs scored 88/88 labelled fields, 7/7 allocation sets and 7/7 initial dispositions. Four were ready for human approval and three required investigation. No false holds, wrong clearances or failures occurred. Mean processing time was 0.628 s and maximum was 3.210 s. Each case used a fresh seeded SQLite workspace without an advance register. The scan required a second reader and the advance lacked an opening record.
+- **Scope** covers offline checks only. Earlier live sandbox work is recorded in the decision log. This run did not exercise live Gmail, paid model calls or a deployed service. The restricted Windows test environment used a temporary polling event loop because local socket creation hung.
+- **Unseen evaluation** uses a separate ignored `eval/unseen/` directory. Add PDFs, a canonical `procurement.xlsx` and `expected.json` keyed by PDF filename. Each entry has `fields` (printed values by key, such as `1.qty`), `links` (ordered pairs of PO and receipt IDs), and `status` (initial disposition). Run `python scripts/eval_gemini.py`. Only use `--live` with permission to transmit those PDFs and an explicitly configured key. The evaluator stops at initial disposition. Recorded reviewer actions across revisions appear in each invoice's audit panel. No human handling time was measured.
 
 *(Optional / deferred for submission scope)* Run isolated PostgreSQL tests via Docker with:
 
@@ -315,10 +327,10 @@ Zamp-AP/
 |---|---|
 | **Backend** | Python 3.12+, FastAPI, Starlette Sessions, Jinja2, Uvicorn, HTTPX, Pydantic v2 |
 | **AI & Documents** | Google Gemini Vision (`gemini-3.5-flash-lite`), `pypdf`, `pdfplumber`, `pypdfium2`, Tesseract OCR, Pillow, ReportLab |
-| **Data & Storage** | SQLite (default, WAL/immediate tx), PostgreSQL 16 + `psycopg` (optional), `openpyxl`, `Decimal` / integer paise |
+| **Data & Storage** | SQLite (default, immediate transactions), PostgreSQL 16 + `psycopg` (optional), `openpyxl`, `Decimal` / integer paise |
 | **Frontend** | Server-rendered Jinja2, Tailwind CSS 3.4.19, Vanilla JS (500 ms run polling / 5 s queue polling), local Inter font & Lucide icons |
 | **Security & Auth** | `gmail.readonly` OAuth 2.0, Fernet token encryption, CSRF tokens, `itsdangerous` signed cookies, SHA-256 audit hashes |
-| **Infra & Testing** | Docker, Docker Compose, Render blueprint, `unittest` (`55` tests), synthetic benchmark (`95/95`) |
+| **Infra & Testing** | Docker, Docker Compose, Render blueprint, `unittest` (`72` tests), synthetic benchmark (`95/95`) |
 
 ---
 
