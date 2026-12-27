@@ -1,0 +1,59 @@
+﻿<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Zamp • Process explorer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#153641;font:16px/1.5 system-ui;background:#f7faf9}header{background:#103640;color:white;padding:16px 5%;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}b{letter-spacing:.04em}button{font:inherit;color:inherit;cursor:pointer;border:1px solid #ceddda;background:white;border-radius:10px;padding:9px 14px}button:hover,button:focus-visible{outline:2px solid #0bb099}header button{background:transparent;border:none;font-size:14px}header .on{background:#beffdf;color:#103640}main{max-width:1060px;margin:auto;padding:18px}nav button{background:none;border:none;color:#167568;padding:5px;font-size:14px}h1{letter-spacing:-.04em;margin:15px 0 4px;font-size:clamp(24px,4vw,35px)}p{margin:5px 0 16px;color:#48636b}section{border:1px solid #d1e0df;border-radius:18px;background:radial-gradient(#dbe5e5 1px,transparent 1px) 0 0/18px 18px,#eff5f5;overflow:auto;max-height:66vh;touch-action:auto}article{width:fit-content;min-width:min(100%,580px);margin:auto;padding:20px;text-align:center}.node{width:min(420px,78vw);display:flex;align-items:center;gap:16px;margin:auto;text-align:left;font-weight:600;box-shadow:0 3px 5px #18334108}.node span{font:13px monospace;color:#167568}.node i{margin-left:auto;font-style:normal}.ap{background:#fff0d9;border-color:#ef9d42;color:#843d0e}small{display:block;font-size:12px;font-weight:500;color:#53696d}.arrow{color:#50757b;line-height:21px}.tools{display:flex;align-items:center;gap:6px;margin:10px 0;font-size:14px}.tools button{padding:4px 10px}.tools label{margin-right:auto}input{accent-color:#087766}.diamond{width:260px;height:152px;clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);background:#ffdc91;display:grid;place-items:center;margin:auto;padding:0 48px;font-size:14px;font-weight:650;line-height:1.2}.fork{display:flex;gap:14px;justify-content:center}.fork button{max-width:225px;flex:1;background:#d6f8e8;border-color:#8bcab2}.fork button+button{background:#ffebe7;border-color:#e4aaa3}.fork strong{display:block;font-size:13px}.pain{color:#a53b2e;font-size:14px;margin:6px auto;max-width:410px}dialog{max-width:min(430px,94vw);border:0;border-radius:20px;padding:25px;color:inherit}dialog::backdrop{background:#10293177}dialog button{float:right}footer{font-size:13px;color:#567279;margin:14px 0}h2{font-size:21px} 
+</style>
+<header><b>◈ &nbsp; Zamp / PS–1</b><div id=tabs></div></header>
+<main><nav id=trail></nav><h1 id=heading></h1><p id=intro></p><div class=tools><label><input type=checkbox id=pain onchange="render()"> Show pain points</label><button onclick="scaleBy(-.1)" aria-label="Zoom out">−</button><button id=percent onclick="scaleBy(0)">100%</button><button onclick="scaleBy(.1)" aria-label="Zoom in">+</button></div><section id=board><article id=map></article></section><footer id=hint></footer></main>
+<dialog id=detail><button onclick="detail.close()">Close</button><div id=copy></div></dialog>
+<script>
+const groups=['Purchase request','Procurement','Vendor fulfilment','Receiving','Accounts payable','Payment & accounting']
+const rows=[
+['Define the need|Are specifications clear?|Request 100 kg of Grade A tomatoes|Ask the kitchen for grade and units|An unclear grade makes later comparisons unreliable.',
+'Check the budget|Is spend authorised?|Send to procurement|Revise or seek approval|Unapproved purchases can leave AP without a valid PO.'],
+['Select a supplier|Is there a valid rate agreement?|Use the contracted rate|Compare quotes and negotiate|Different freight terms can make quotes hard to compare.',
+'Issue the PO|Are final terms approved?|Issue PO 1042 at ₹37/kg|Correct and resubmit|A wrong agreed rate can pass invoice matching. The core case assumes an accurate PO.'],
+['Confirm the order|Can the supplier meet the terms?|Accept the PO|Request an amendment|Unrecorded changes lead to price disputes.',
+'Dispatch and invoice|Is this a partial shipment?|Invoice the supplied portion|Invoice the full shipment|Several invoices can draw on one PO. Delivery and invoice processing can proceed separately.'],
+['Inspect goods|Does the count match the note?|Record the counted quantity|Document the shortage|The supplier may list 100 kg when only 90 kg arrive.',
+'Record acceptance|Is all produce acceptable?|Post the accepted receipt|Exclude rejects and record why|Late receipts delay delivery checks. Receipt matching is optional here.'],
+['Read the PDF|Are key fields readable?|Extract invoice number, date, items and total|Flag uncertain fields for AP|A scan can make 60 kg look like 80 kg. Show the source crop beside the extracted value.',
+'Verify the vendor|Is the supplier approved?|Link the vendor record|Hold for identity checks|Similar supplier names can cause false matches. Compare supplier identifiers.',
+'Check duplicates|Is this a possible repeat?|Compare against the earlier invoice|Continue to PO search|A new filename can hide a repeat. Compare vendor, invoice ID, amount and date before concluding.',
+'Find the purchase order|Is there one supported PO?|Link PO 1042 and show evidence|Ask AP to resolve the candidates|The PDF lacks a PO number. Compare vendor, date, products and open quantities. A unique candidate still needs sufficient evidence.',
+'Match products|Can each item be mapped?|Map 6 crates to 60 kg|Request a pack breakdown|A bundle can hide quantities. Here the packing list confirms 10 kg per crate. Never guess a conversion.',
+'Check pricing and tax|Do comparable amounts agree?|Confirm ₹2,220 before tax|Explain the price or tax variance|Use 60 × ₹37 even if the market rate changes. Compare on the same tax basis using the stated tax breakdown.',
+'Check remaining balance|Does the claim fit policy?|Reserve 60 kg against the PO|Show the excess for review|100 kg ordered minus 40 kg already billed leaves 60 kg. Check both value and quantity against configured tolerances.',
+'Explain the decision|Do all required checks pass?|Recommend approval with evidence|Review or reject under policy|Show the invoice, PO lines, calculations and unresolved issues. Approval here does not authorise payment or prove delivery.'],
+['Post the payable|Are required approvals recorded?|Post to the ledger|Route to the approver|An invoice recommendation alone cannot release funds.',
+'Settle and reconcile|Does payment match the ledger?|Close and archive|Investigate the difference|Unmatched payments leave balances open. Payment execution is outside PS-1.'],
+['Two plausible POs|Can evidence separate them?|Use the supported order|Ask procurement to identify it|Two open orders cover identical tomatoes at the same rate. Matching by price alone is unsafe.',
+'Simultaneous invoices|Is balance still available?|Reserve within one transaction|Refresh and review the excess|Two invoices each claim 40 kg against 60 kg remaining. Both can pass a stale balance check.',
+'Resubmitted correction|Is the original superseded?|Link the replacement and retain history|Hold both for investigation|A corrected invoice may resemble a duplicate. Verify the prior posting before counting it again.'],
+['Three-way matching|Does the receipt cover billing?|Confirm accepted quantity|Investigate the shortfall|A PO for 100 kg cannot prove that 100 kg arrived. Compare cumulative billing to buyer acceptance.',
+'Quote verification|Does the PO match final terms?|Record the agreed rate|Flag the difference to procurement|A ₹39 PO and ₹39 invoice can both conflict with a final ₹37 quote. This requires evidence beyond the core case.']
+].map(g=>g.map(s=>s.split('|')))
+const modes=['Happy path','Edge cases','Extensions']
+let mode=0,g=-1,k=-1,z=1
+function go(m,a=-1,b=-1){mode=m;g=a;k=b;render();board.scrollTo(0,0)}
+function scaleBy(n){z=n?Math.min(1.8,Math.max(.6,z+n)):1;map.style.zoom=z;percent.textContent=Math.round(z*100)+'%'}
+function show(i){let r=rows[g][k];copy.innerHTML='<small>ILLUSTRATIVE SCENARIO</small><h2>'+r[i]+'</h2><b>'+r[1]+'</b><p>'+r[4]+'</p><b>AP context</b><p>'+(g===4?'Core invoice workflow':g===6?'Candidate edge case':g===7?'Optional extension':'Surrounding business process')+'</p>';detail.showModal()}
+function render(){
+let root=g<0, list=k<0, name=groups[g]||modes[mode],r=root?null:rows[g][k]
+tabs.innerHTML=modes.map((s,i)=>'<button class="'+(i===mode?'on':'')+'" onclick="go('+i+','+[-1,6,7][i]+')">'+s+'</button>').join('')
+trail.innerHTML='<button onclick="go(0)">Procure to pay</button>'+(!root?' / <button onclick="go('+mode+','+g+')">'+name+'</button>':'')+(r?' / '+r[0]:'')
+heading.textContent=root?'From request to payment':r?r[0]:name
+intro.textContent=root?'Open a stage to explore it. Start with Accounts payable for the Zamp case.':r?'Follow either branch to see the reasoning.':mode?'Illustrative ideas for discussion. Open one to explore its decision.':g===4?'Follow a 60 kg tomato invoice with no PO number. Open any check to see how AP handles it.':'Open a step to inspect the decision and its alternatives.'
+let arrow='<div class=arrow>↓</div>'
+if(list){
+map.innerHTML=(root?groups:rows[g]).map((s,i)=>'<button class="node '+(root&&i===4?'ap':'')+'" onclick="go('+mode+','+(root?i:g+','+i)+')"><span>0'+(i+1)+'</span><div>'+(root?s:s[0])+(root?'<small>'+['Define need and budget','Agree terms and issue PO','Send goods and invoice','Count and accept goods','Core case · 8 checks','Authorise and settle'][i]+'</small>':'')+'</div><i>›</i></button>'+(pain.checked?'<div class=pain>'+(root?rows[i][0][4]:s[4])+'</div>':'')+(mode||i===(root?groups:rows[g]).length-1?'':root&&i===2?'<div class=arrow>↓ Goods to receiving · Invoice to AP ↘</div>':root&&i===3?'<div class=arrow>┊ Optional receipt input ↓</div>':arrow)).join('')
+}else{
+map.innerHTML='<small>'+(mode?'SCENARIO':'CHECK')+' '+(k+1)+' / '+rows[g].length+'</small>'+arrow+'<div class=diamond>'+r[1]+'</div><div class=arrow>↙　　　　　↘</div><div class=fork><button onclick="show(2)"><strong>YES</strong>'+r[2]+'</button><button onclick="show(3)"><strong>NO</strong>'+r[3]+'</button></div>'+(pain.checked?'<div class=pain>'+r[4]+'</div>':'')+'<br><button onclick="go('+mode+','+g+')">↑ All steps</button> '+(k+1<rows[g].length?'<button onclick="go('+mode+','+g+','+(k+1)+')">Next →</button>':'')
+}
+hint.textContent=root?'Receiving and AP can run in parallel. The orange stage covers invoice decisions only.':'Use the breadcrumb to go back. Drag the background to pan or scroll normally.'
+}
+let drag
+board.onpointerdown=e=>{if(e.pointerType==='mouse'&&!e.target.closest('button')){drag=[e.clientX+board.scrollLeft,e.clientY+board.scrollTop];board.setPointerCapture(e.pointerId)}}
+board.onpointermove=e=>{if(drag)board.scrollTo(drag[0]-e.clientX,drag[1]-e.clientY)}
+board.onlostpointercapture=()=>drag=null
+render()
+</script></html>

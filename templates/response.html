@@ -1,0 +1,30 @@
+{% if r.parent %}
+{% set old=s.runs[r.parent].get('evidence',{}) %}
+<section class="card pad"><h3>Revision comparison</h3><div class="scroll"><table><thead><tr><th>Field</th><th>Original</th><th>Current</th></tr></thead><tbody>
+{% for k,v in e.items() if old.get(k,{}).get('value')!=v.value %}<tr><td>{{k}}</td><td>{{old.get(k,{}).get('value','Unknown')}}</td><td>{{v.value}}</td></tr>{% endfor %}
+</tbody></table></div></section>
+{% endif %}
+{% if r.status=='Approved' and r.decision.automatic %}
+<section class="card pad stack response"><h3>Ready for ERP &middot; Tier 0</h3><p>{{r.decision.reason}}. No payment sent.</p>
+<form class="actions" method="post" action="/claims/{{r.id}}/recall">{{hidden(r)}}<input name="reason" required placeholder="Reason for recall"><button class="secondary">Recall approval</button></form>
+<small>Restores balances and removes this claim from future exports. Reconcile any earlier downloads separately.</small></section>
+{% elif task.waiting and r.followup %}
+<section class="card pad stack response"><h3>Waiting for {{r.followup.to}} &middot; {{task.decision}}</h3>
+<p>{{r.followup.channel}} &middot; Next check {{r.followup.next_check[:16]|replace('T',' ')}} UTC</p><p>{{r.followup.message}}</p>
+{% if not r.requested %}<form action="/claims/{{r.id}}/resume" method="post">{{hidden(r)}}<button class="secondary">Resume review</button></form>{% endif %}</section>
+{% elif task.bucket=='Exceptions' and r.status in ('Needs review','Ready') %}
+<section class="card pad stack response"><h2>{{task.action}}</h2><p>{{task.why}}</p>
+{% if r.status=='Ready' and r.competition and can_approve %}
+<button class="primary" data-open="approve">Approve with contention acknowledgement</button>
+{% elif r.status=='Needs review' %}
+{% if task.target=='AP' %}<button type="button" class="secondary" onclick="document.querySelector('[data-tab=&quot;2&quot;]').click();document.querySelector('[name=field]')?.scrollIntoView()">Correct transcription</button>{% endif %}
+<form class="stack" action="/claims/{{r.id}}/dispatch" method="post">{{hidden(r)}}
+{% set dest=r.followup.to if r.followup else task.target %}
+<div class="actions"><label>Ask <select name="to">{% for target in ['Supplier','Receiving','Procurement'] %}<option {{'selected' if target==dest}}>{{target}}</option>{% endfor %}</select></label>
+{% if r.followup %}<small>Draft saved</small>{% endif %}</div>
+<textarea name="message" required rows="3">{{r.followup.message if r.followup else draft or ('Please check ' ~ title ~ '. ' ~ task.why)}}</textarea>
+{% if r.demo and not central %}<small>Simulated dispatch to the demo outbox</small>{% else %}<label><input type="checkbox" name="confirmed" required> I sent this request externally</label>{% endif %}
+<div class="actions"><button class="primary">{{('Ping Warehouse for GRN' if dest=='Receiving' else 'Send Vendor Dispute' if dest=='Supplier' else 'Send request') if r.demo and not central else 'Confirm dispatch'}}</button>
+<button class="secondary" formnovalidate formaction="/claims/{{r.id}}/draft">Save draft</button></div></form>
+{% endif %}</section>
+{% endif %}

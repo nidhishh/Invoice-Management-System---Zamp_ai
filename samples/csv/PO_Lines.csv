@@ -1,0 +1,4 @@
+po_id,line_id,vendor_id,buyer_id,item_code,description,unit,ordered_qty,net_rate,tax_rate,gross_limit,currency,approved_version
+PO-A,1,V1,B-01,MTR-10,Industrial electric motor,EA,100,1000,18,118000,INR,1
+PO-B,1,V1,B-01,MTR-10,Industrial electric motor,EA,20,1000,18,23600,INR,1
+PO-C,1,V2,B-01,DRV-20,Drive controller,EA,12,2000,18,28320,INR,1

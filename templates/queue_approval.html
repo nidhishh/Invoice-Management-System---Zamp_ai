@@ -1,0 +1,16 @@
+<button type="button" class="link" data-open="confirm-{{a.id}}">Review &amp; approve {{icon('arrow-right',14)}}</button>
+<dialog id="confirm-{{a.id}}" class="quick" aria-label="Approve {{e.invoice.value}}">
+<form method="post" action="/claims/{{a.id}}/approve" class="stack">
+{{hidden(a)}}<input type="hidden" name="origin" value="queue">
+<div class="row"><h2>{{e.invoice.value}} · {{amount(e.gross.value)}}</h2><button type="button" data-close aria-label="Close">{{icon('x')}}</button></div>
+<b>{{e.supplier.value}}</b>
+<p>Supplier and duplicate checks passed. Quantities, prices and tax match policy.</p>
+{% for item in a.alloc %}<div>{{item.po_id}} / {{item.receipt_id}} · {{item.qty}} units · {{amount(item.gross)}}{% if D(item.ppv) %} · Net variance {{amount(item.ppv)}}{% endif %}</div>{% endfor %}
+{% if 'Inferred' in a.checks|map(attribute='name')|join(' ') %}<p>Order inferred from the unique matching records.</p>{% endif %}
+<div style="overflow:auto"><table><thead><tr><th>Balance</th><th>Before</th><th>After</th></tr></thead><tbody>
+{% for name,u in a.usage.items() %}<tr><td>{{name}}</td><td>{{display(u.unit,u.available)}}</td><td><b>{{display(u.unit,D(u.available)-D(u.requested))}}</b></td></tr>{% endfor %}
+</tbody></table></div>
+{% if a.advances %}<b>Net payable {{cash(a.due_paise)}}</b>{% endif %}
+<p>Records approval only — no payment sent.</p>
+<div class="row"><a class="link" href="/runs/{{a.id}}">Inspect invoice</a><button class="secondary" type="button" data-close>Cancel</button><button type="button" class="primary" data-confirm>Confirm approval</button></div>
+</form></dialog>

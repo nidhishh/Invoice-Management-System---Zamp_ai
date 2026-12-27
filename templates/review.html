@@ -1,0 +1,91 @@
+{% set active=r.status in ['Ready','Needs review','Duplicate blocked'] %}
+{% set findings=r.get('checks',[])|rejectattr('ok')|list %}
+{% set e=r.get('evidence',{}) %}
+{% set title=e.invoice.value if e and e.invoice.value else r.name %}
+{% set cur=e.currency.value if e and e.currency and e.currency.value else 'INR' %}
+<div id="review" data-id="{{r.id}}" data-status="{{r.status}}" data-stamp="{{stamp(r)}}">
+<div class="row mb-4"><a class="muted inline-flex items-center gap-2" id="return-queue" href="/">{{icon('arrow-left',15)}} Invoice queue</a>
+<div class="flex gap-4">{% if next_run and r.status in ['Approved','Rejected','Duplicate blocked'] %}<a class="link" href="/runs/{{next_run.id}}">Next open invoice {{icon('arrow-right',14)}}</a>{% endif %}{% if r.parent %}<a class="link" href="/runs/{{r.parent}}">Previous revision</a>{% endif %}{% if r.child %}<a class="link" href="/runs/{{r.child}}">Next revision</a>{% endif %}</div></div>
+<div class="row mb-5"><div><div class="flex items-center gap-3 flex-wrap"><h1>{{title}}</h1>{{badge(r.status)}}</div><p>{{ ([e.supplier.value, e.date.value]|select|join(' · ')) if e else r.name }}</p></div>
+{% if e %}<div class="text-right"><small>Invoice total</small><h2 class="text-xl">{{amount(e.gross.value, cur)}}</h2></div>{% endif %}</div>
+{% if changed %}<div class="alert">The evidence changed. Your action was not applied. Review the new findings.</div>{% endif %}
+{% if r.stages %}{% if r.status not in ('Processing','Failed') %}<button class="link mb-4" id="stage-toggle" aria-expanded="false" aria-controls="pipeline">{{icon('history',14)}} Show processing stages</button>{% endif %}<ol id="pipeline" class="card stages" {% if r.status not in ('Processing','Failed') %}hidden{% endif %}>{% for t in r.stages %}<li class="{{t.status}}" title="{{t.summary}}"><span class="step">{{loop.index}}</span><div><b>{{t.name}}</b><small>{{t.summary}}</small><time>{{t.duration_ms}} ms</time></div></li>{% endfor %}</ol>{% endif %}
+<div class="split"><div class="min-w-0"><section class="card viewer">{% include 'documents.html' %}<div data-doc="invoice"><div class="row"><h3>Source PDF</h3><div class="flex items-center gap-2">
+{% if r.pages %}<select id="page" aria-label="Select PDF page">{% for n in range(1,r.pages+1) %}<option value="{{n}}">{{n}} / {{r.pages}}</option>{% endfor %}</select><button id="zoom" aria-label="Toggle zoom" aria-pressed="false">{{icon('zoom-in')}}</button>{% endif %}
+<a href="/runs/{{r.id}}/source" aria-label="Download PDF" title="Download PDF">{{icon('download')}}</a></div></div>
+<div class="frame">{% if r.pages %}<div class="sheet"><img id="pdf" alt="Original invoice" src="/runs/{{r.id}}/source?page=1"><div id="mark" hidden></div></div>{% else %}{{icon('file-text',42)}}{% endif %}</div></div></section></div>
+<div class="min-w-0 space-y-4">
+{% if r.status=='Processing' %}<section class="card pad"><h2>Review in progress</h2><p id="progress" aria-live="polite">Reading the uploaded invoice…</p></section>
+{% elif r.status=='Failed' %}<section class="card pad"><h2>Reader failed</h2><p>{{r.events[-1][1]}}</p><form class="mt-4" action="/claims/{{r.id}}/retry" method="post">{{hidden(r)}}<button class="primary">Retry reading</button></form></section>
+{% else %}
+{% include 'response.html' %}
+<section class="verdict {{r.status.split()[0]|lower}}">{{icon('shield-check' if r.status in ['Ready','Approved'] else 'circle-alert',21)}}<div>
+{% if r.decision %}<h3>{{r.status}} by {{r.decision.actor}}</h3><p>{{r.decision.reason or 'Recorded approval only. No payment sent.'}} · {{r.decision.time[:19]|replace('T',' ')}} UTC</p>
+{% elif r.status=='Ready' %}<h3>Ready for approval</h3><p>{{'This invoice passes individually. Compare the competing claims below before approving.' if r.competition else 'All required checks passed. Confirm the proposed allocations before recording approval.'}}</p>
+{% elif r.status=='Duplicate blocked' %}<h3>Duplicate blocked</h3><p>This PDF or supplier invoice number has already been approved.</p>
+{% for a in s.runs.values() if a.status=='Approved' and (a.hash==r.hash or a.claim in r.checks|map(attribute='detail')|join(' ')) %}<a class="link" href="/runs/{{a.id}}">View original approval</a>{% endfor %}
+{% elif r.status=='Superseded' %}<h3>Superseded</h3><p>See the next revision for the current readings.</p>
+{% else %}<h3>{{findings|length}} {{ "finding needs" if findings|length==1 else "findings need" }} review</h3><p>{% if r.components and not r.count and not r.ocr_rows %}{{r.components[0]}}{% elif findings and findings[0].name.endswith('Net price') %}{{findings[0].name.split(' · ')[0]}} differs by {{r.comparison[findings[0].name.split(' ')[1]|int - 1].diff}} from the agreed price. Check the rate with procurement before requesting a correction.{% elif findings %}{{findings[0].name}} · {{findings[0].detail}}{% elif r.ocr_rows %}{{r.ocr_source}} extracted {{r.ocr_rows|length}} lines. Review the findings below.{% endif %}</p>{% endif %}</div></section>
+{% include 'correspondence.html' %}
+{% if (r.status=='Rejected' or r.requested or (task.waiting and r.followup and r.followup.to=='Supplier')) and not r.child %}<form class="card pad stack" method="post" enctype="multipart/form-data" action="/claims/{{r.id}}/revisions">{{hidden(r)}}<h3>Linked replacement</h3><input type="file" name="files" required accept=".pdf"><button class="secondary">Review replacement</button></form>{% endif %}
+{% if r.competition %}<section class="alert"><h3>{{icon('triangle-alert')}} {{'Competing claims' if active else 'Competition at decision'}}</h3>
+{% for k,c in r.competition.items() %}{% set u=r.usage[k] %}<div class="mt-3"><b>{{k}}</b><p>{{display(u.unit,c.total)}} requested / {{display(u.unit,u.available)}} available · short {{display(u.unit,c.gap)}}</p>
+{% for id,qty in c.members.items() if id!=r.id %}<a class="link mr-3" href="/runs/{{id}}">{{s.runs[id].evidence.invoice.value}} · {{display(u.unit,qty)}} {{icon('arrow-up-right',14)}}</a>{% endfor %}</div>{% endfor %}</section>{% endif %}
+{% macro ocr_table() %}<div class="scroll"><table><thead><tr><th>#</th><th>Page</th><th>Extracted text</th><th>Source</th></tr></thead>
+<tbody>{% for row in r.ocr_rows %}<tr data-ocr-locate="ocr-{{loop.index}}" data-page="{{row.page}}" data-box='{{row.box|tojson}}'><td>{{loop.index}}</td><td>{{row.page}}</td><td class="ocr-text">{{row.text}}</td><td><button type="button" class="link">{{icon('scan-line',15)}} {{'Highlight' if row.box else 'No location'}}</button></td></tr>{% endfor %}</tbody></table></div>{% endmacro %}
+{% set fin=r.financials if r.financials is defined else {} %}
+{% set has_fin=fin and (fin.charges or fin.subtotals or fin.totals or fin.account) %}
+{% if has_fin and not r.comparison %}
+<section class="card scroll">
+<div class="row pad"><h2>Extracted Financial Numbers</h2><small>Click any amount to highlight on PDF</small></div>
+<div class="fin-strip">
+<div><small>Invoice #</small><b>{{e.invoice.value if e and e.invoice.value else '—'}}</b></div>
+<div><small>Date</small><b>{{e.date.value if e and e.date.value else '—'}}</b></div>
+<div><small>Currency</small><b>{{cur}}</b></div>
+<div><small>Printed total</small><b>{{amount(e.gross.value, cur) if e and e.gross.value else '—'}}</b></div>
+</div>
+{% if fin.charges or fin.subtotals or fin.totals %}
+<table><thead><tr><th>Line item</th><th class="num">Qty / Hrs</th><th class="num">Amount</th><th>Source</th></tr></thead>
+<tbody>
+{% for item in fin.charges %}<tr data-ocr-locate="fin-c-{{loop.index}}" data-page="{{item.page}}" data-box='{{item.box|tojson}}'><td class="ocr-text">{{item.label}}</td><td class="num">{{item.qty or '—'}}</td><td class="num">{{amount(item.amount, cur)}}</td><td><button type="button" class="link">{{icon('scan-line',15)}} Highlight</button></td></tr>{% endfor %}
+{% for item in fin.subtotals %}<tr class="fin-sub" data-ocr-locate="fin-s-{{loop.index}}" data-page="{{item.page}}" data-box='{{item.box|tojson}}'><td class="ocr-text">{{item.label}}</td><td class="num">{{item.qty or '—'}}</td><td class="num">{{amount(item.amount, cur)}}</td><td><button type="button" class="link">{{icon('scan-line',15)}} Highlight</button></td></tr>{% endfor %}
+{% for item in fin.totals %}<tr class="fin-tot" data-ocr-locate="fin-t-{{loop.index}}" data-page="{{item.page}}" data-box='{{item.box|tojson}}'><td class="ocr-text">{{item.label}}</td><td class="num">—</td><td class="num">{{amount(item.amount, cur)}}</td><td><button type="button" class="link">{{icon('scan-line',15)}} Highlight</button></td></tr>{% endfor %}
+</tbody></table>
+{% endif %}
+{% if fin.account %}
+<div class="fin-acct"><div class="row pad" style="padding-bottom:8px"><h3>Account summary</h3><small>Prior balances &amp; payments (excluded from invoice total)</small></div>
+<table><tbody>
+{% for item in fin.account %}<tr data-ocr-locate="fin-a-{{loop.index}}" data-page="{{item.page}}" data-box='{{item.box|tojson}}'><td class="ocr-text">{{item.label}}</td><td class="num">{{amount(item.amount, cur)}}</td><td><button type="button" class="link">{{icon('scan-line',15)}} Highlight</button></td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+</section>
+{% endif %}
+{% if r.comparison %}<section class="card scroll"><div class="row pad"><h2>3-way comparison</h2><small>Invoice · PO · GRN</small></div>
+<table class="compare"><thead><tr><th>Item / SKU</th><th>Ordered / Received<br>Prior billed / Claim</th><th>Invoice net / PO net<br>Printed rate</th><th>Variance<br>Net PPV</th><th></th></tr></thead>
+{% for line in r.comparison %}{% set i=loop.index|string %}<tr data-locate="{{i}}.code" data-line="{{i}}"><td><b title="{{line.description}}">{{line.code or '—'}}</b><small><button type="button" class="link" data-switch="orders" data-target="{{line.po}}">{{line.po}}</button> / <button type="button" class="link" data-switch="receipts" data-target="{{line.receipt}}">{{line.receipt}}</button></small></td><td>{{line.ordered or '—'}} / {{line.received or '—'}}<small>{{line.billed or '—'}} / <b>{{line.qty or '—'}}</b></small></td><td>{{amount(line.net_rate)}} / {{amount(line.po_rate)}}<small>{{amount(line.rate)}} {{line.basis}} {{line.percent}}% GST</small></td><td class="{{'warn' if line.delta}}">{{line.diff or '—'}}<small>{{cash(line.delta) if line.delta is defined else '—'}}</small></td><td><button aria-label="Show line {{i}} on PDF">{{icon('scan-line')}}</button></td></tr>{% endfor %}</table>
+<p class="note">PPV is the billed net amount less the PO net amount. PO value uses the contracted rate.</p></section>{% endif %}
+{% macro balances() %}<div class="scroll"><table><thead><tr><th>Balance</th><th>Before</th><th>Deduction</th><th>After</th></tr></thead>
+{% for k,u in r.usage.items() %}<tr><td>{{k}}</td><td>{{display(u.unit,u.available)}}</td><td>{{display(u.unit,u.requested)}}</td><td><b>{{display(u.unit,D(u.available)-D(u.requested))}}</b></td></tr>{% endfor %}</table></div>
+{% if r.advances and r.due_paise is defined and r.status in ('Ready','Approved') %}
+<div class="row pad"><span>Advance applied <b>{{cash(r.advances|sum(attribute='paise'))}}</b></span><strong>Net payable {{cash(r.due_paise)}}</strong></div>
+{% endif %}{% endmacro %}
+<section class="card"><div class="tabs" role="tablist">{% for label in ['Checks & Rules','Extracted Fields & Correction','Audit Timeline','OCR Text (' ~ (r.ocr_rows|default([])|length) ~ ')'] %}<button role="tab" data-tab="{{loop.index}}" aria-selected="{{'true' if loop.first else 'false'}}">{{label}}</button>{% endfor %}</div>
+<div data-panel="1">{% for c in findings+r.checks|selectattr('ok')|list %}<div class="check {{'warn' if not c.ok}}">{{icon('circle-check' if c.ok else 'circle-alert')}}<div><b>{{c.name}}</b>{% if c.ok==none %} · Unresolved{% endif %}<p>{{c.detail}}</p></div></div>{% endfor %}
+{% if r.usage %}<h3 class="pad">{{'Posted balances' if r.status=='Approved' else 'Proposed balances'}}</h3>{{balances()}}{% endif %}</div>
+<div hidden data-panel="2">{% if active and r.status!='Duplicate blocked' %}
+<form class="pad stack" method="post" action="/claims/{{r.id}}/corrections">{{hidden(r)}}<h3>Correct a reading</h3><div class="grid gap-2 grid-cols-3"><select name="field" aria-label="Field">{% for k in e %}<option>{{k}}</option>{% endfor %}</select><input required type="text" name="value" placeholder="Printed value"><input aria-label="Source page" type="number" required name="page" min="1" max="{{r.pages}}" value="1"></div>
+<input type="text" name="reason" required placeholder="Reason for correction"><label><input type="checkbox" name="confirmed" required> I verified this value on the PDF</label><button class="secondary">Correct and recheck</button></form>{% endif %}
+<div class="scroll"><table><thead><tr><th>Field</th><th>Reading</th><th>Source</th></tr></thead>
+{% for k,v in e.items() %}<tr data-locate="{{k}}" data-page="{{v.page}}" data-box='{{v.box|tojson}}'><td>{{k}}</td><td>{{v.value or 'Missing'}}</td><td><button class="link">{{icon('scan-line',15)}} {{'Page '+v.page|string if v.box else 'No location'}}</button></td></tr>{% endfor %}</table></div></div>
+<div hidden data-panel="3" class="pad"><h3>{{r.reader}} · Dataset v{{r.snapshot}}</h3>{% for t,msg in r.events %}<div class="event"><small>{{t[:10]}} · {{t[11:23]}} UTC</small>{{msg}}</div>{% endfor %}</div>
+<div hidden data-panel="4">{% if r.ocr_rows %}<div class="row pad"><h3>{{r.ocr_source}} · {{r.ocr_rows|length}} lines</h3><small>Click any row to highlight on PDF</small></div>{{ocr_table()}}{% else %}<div class="pad"><p>No OCR text was saved for this run.</p></div>{% endif %}</div></section>
+{% if r.status=='Ready' and not can_approve %}<section class="card pad"><b>{{'Approval policy needs configuration' if routes[r.id]=='Policy missing' else 'Assigned to ' ~ routes[r.id]}}</b><p>Approval is unavailable for this account.</p></section>{% endif %}
+{% if active and not r.requested and ((r.id in owned and (r.status!='Ready' or can_approve)) or (r.status=='Duplicate blocked' and actor=='AP executive')) %}<div class="decision card"><div><small>Invoice total</small><strong>{{amount(e.gross.value, cur)}}</strong></div><div class="flex gap-2"><button class="danger" data-open="reject">Reject</button>{% if r.status=='Ready' %}<button class="primary" data-open="approve">Review &amp; Approve {{icon('arrow-right',15)}}</button>{% endif %}</div></div>
+{% for op in ['reject','approve'] if op=='reject' or r.status=='Ready' %}<dialog id="{{op}}"><form method="post" class="stack" action="/claims/{{r.id}}/{{op}}">{{hidden(r)}}
+<div class="row"><h2>{{'Approve invoice' if op=='approve' else 'Reject invoice'}} · {{title}}</h2><button type="button" data-close aria-label="Close">{{icon('x')}}</button></div>
+{% if op=='approve' %}<p>{{e.supplier.value}} · {{amount(e.gross.value, cur)}}</p>{{balances()}}<b>Records approval only - no payment sent</b>
+{% if r.competition %}<label><input type="checkbox" name="ack" required> I reviewed all competing claims and their shortfalls.</label>{% endif %}{% else %}<p>Rejection leaves order and receipt balances unchanged.</p>{% endif %}
+{% if op=='reject' or r.competition %}<textarea name="reason" required placeholder="Record your reason" rows="3"></textarea>{% endif %}
+<div class="flex justify-end gap-3"><button class="secondary" type="button" data-close>Cancel</button>
+{% if op=='approve' %}<button type="button" class="primary" id="confirm">Confirm approval</button>{% else %}<button class="danger" type="submit">Confirm rejection</button>{% endif %}</div></form></dialog>{% endfor %}{% endif %}
+{% endif %}</div></div></div>

@@ -1,0 +1,17 @@
+fastapi>=0.115.6
+pydantic>=2
+uvicorn
+jinja2
+itsdangerous
+python-multipart
+pypdf
+pdfplumber
+pypdfium2
+openpyxl
+httpx
+psycopg[binary]
+reportlab
+pillow
+python-dotenv
+cryptography
+google-auth[requests]

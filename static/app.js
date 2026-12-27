@@ -1,0 +1,272 @@
+'use strict';
+const $ = (q, root = document) => root.querySelector(q);
+const all = (q, root = document) => Array.from(root.querySelectorAll(q));
+const upload = $('#upload');
+const fileInput = $('input[type=file]', upload);
+let busy = false;
+let filter = 'Open';
+let noticeTimer;
+function notify(text) {
+  const box = $('#notice');
+  box.hidden = false;
+  box.textContent = text;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => box.hidden = true, 4500);
+}
+
+async function start(file, sample) {
+  if (busy) return;
+  busy = true;
+  const triggers = all('[data-upload],[data-demo]');
+  triggers.forEach(b => b.disabled = true);
+  try {
+    notify('Starting invoice review…');
+    if (sample) {
+      const res = await fetch('/samples/' + encodeURIComponent(sample));
+      if (!res.ok) throw Error('Sample unavailable.');
+      file = new File([await res.blob()], sample, {type:'application/pdf'});
+    }
+    const files = file instanceof File ? [file] : Array.from(file || []);
+    if (!files.length || files.length>6 || files.some(f=>!/\.pdf$/i.test(f.name) || f.size > 8000000))
+      throw Error('Choose 1 to 6 PDFs up to 8 MB each.');
+    const body = new FormData(upload);
+    body.delete('files'); files.forEach(f=>body.append('files',f));
+    const res = await fetch('/uploads', {method:'POST',body,headers:{Accept:'application/json'}});
+    if (!res.ok) throw Error('Upload failed. Check your PDF or refresh the session.');
+    const {url} = await res.json();
+    location.assign(url);
+  } catch (error) {
+    notify(error.message);
+    fileInput.value = '';
+    busy = false;
+    triggers.forEach(b => b.disabled = false);
+  }
+}
+fileInput.onchange = () => fileInput.files.length && start(fileInput.files);
+const drop = $('#drop');
+if (drop) {
+  drop.ondragover = e => {e.preventDefault(); drop.classList.add('drag');};
+  drop.ondragleave = () => drop.classList.remove('drag');
+  drop.ondrop = e => {
+    e.preventDefault();
+    drop.classList.remove('drag');
+    start(e.dataTransfer.files);
+  };
+  const params = new URLSearchParams(location.search);
+  if (all('.pill').some(b=>b.dataset.filter===params.get('filter'))) filter=params.get('filter');
+  $('#query').oninput = applyFilters;
+  applyFilters();
+}
+function applyFilters() {
+  const q = $('#query').value.trim().toLowerCase();
+  let total = 0;
+  for (const row of all('.run')) {
+    const matches = filter === 'Open' ? (row.dataset.mine==='1'||row.dataset.status==='Processing')
+      : filter === 'Waiting for supplier' ? row.dataset.waiting==='yes'
+      : filter === 'All' || filter===row.dataset.bucket;
+    row.hidden = !matches || !row.textContent.toLowerCase().includes(q);
+    if (!row.hidden) total++;
+  }
+  $('#empty').hidden = total > 0;
+  $('#list-title').textContent = filter==='Open' ? 'Needs you' : filter==='All' ? 'All invoices' : filter==='Ready' ? 'Ready for approval' : filter;
+  if (!total && all('.run').length) {
+    const cleared=filter==='Open' && !q;
+    $('#empty h3').textContent=cleared?'No open invoices':'No matching invoices';
+    $('#empty p').textContent=cleared?'Check outstanding supplier replies or view all invoices.':'Change your search or status filter.';
+  }
+  $('#erp').hidden=filter!=='Ready for ERP';
+  $('#count').textContent = total;
+  all('.pill').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.filter===filter)));
+}
+
+function openDoc(type,target) {
+  all('[data-doc]').forEach(el=>el.hidden=el.dataset.doc!==type);
+  all('.doc-switch button').forEach(el=>el.setAttribute('aria-selected',String(el.dataset.switch===type)));
+  const hit=all('[data-record]').find(el=>el.dataset.record===target && !el.closest('[hidden]'));
+  all('[data-record]').forEach(el=>el.classList.toggle('selected',el===hit));
+  if (hit) hit.scrollIntoView({block:'nearest',behavior:'smooth'});
+}
+function focusField(row) {
+  openDoc('invoice');
+  const fields = all('[data-locate][data-box]');
+  const key = row.dataset.locate;
+  const source = fields.find(f => f.dataset.locate===key);
+  if (!source) return;
+  const select = $('select[name=field]');
+  if (select) select.value = key;
+  const page = Number(source.dataset.page);
+  const same = fields.filter(f => f.dataset.page===source.dataset.page);
+  const boxes = (row.dataset.line ? same.filter(f=>f.dataset.locate.startsWith(row.dataset.line+'.')) : [source])
+    .map(f=>JSON.parse(f.dataset.box)).filter(Boolean);
+  all('.selected').forEach(f=>f.classList.remove('selected'));
+  row.classList.add('selected');
+  if (page) {
+    $('#page').value = String(page);
+    const input = $('input[name=page]');
+    if (input) input.value = page;
+    showPage(page);
+  }
+  const mark = $('#mark');
+  if (!boxes.length) {mark.hidden=true; return notify('No reliable location. Check the source page manually.');}
+  const [x,y,a,b] = [0,1,2,3].map(i => (i<2 ? Math.min : Math.max)(...boxes.map(t=>t[i])));
+  Object.assign(mark.style,{left:x*100+'%',top:y*100+'%',width:(a-x)*100+'%',height:(b-y)*100+'%'});
+  mark.hidden=false;
+  const center = () => mark.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'});
+  if ($('#pdf').complete) center(); else $('#pdf').onload=center;
+}
+function focusOcrRow(row) {
+  openDoc('invoice');
+  // Highlight one full OCR/text-layer line directly from its saved union bounding box.
+  const page = Number(row.dataset.page);
+  const box = row.dataset.box ? JSON.parse(row.dataset.box) : null;
+  all('.selected').forEach(f=>f.classList.remove('selected'));
+  row.classList.add('selected');
+  if (page && $('#page')) {
+    $('#page').value = String(page);
+    showPage(page);
+  }
+  const mark = $('#mark');
+  if (!mark) return;
+  if (!box) {mark.hidden=true; return notify('No reliable location. Check the source page manually.');}
+  const [x,y,a,b] = box;
+  Object.assign(mark.style,{left:x*100+'%',top:y*100+'%',width:(a-x)*100+'%',height:(b-y)*100+'%'});
+  mark.hidden=false;
+  const center = () => mark.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'});
+  if ($('#pdf').complete) center(); else $('#pdf').onload=center;
+}
+function showPage(n) {
+  const src='/runs/'+$('#review').dataset.id+'/source?page='+n;
+  if ($('#pdf').getAttribute('src')!==src) $('#pdf').src=src;
+  $('#mark').hidden=true;
+}
+document.addEventListener('change', e=>{
+  if (e.target.id==='page') showPage(e.target.value);
+  if (e.target.matches('select[name=field]')) {
+    const source = all('[data-locate][data-box]').find(f=>f.dataset.locate===e.target.value);
+    if (source) focusField(source);
+  }
+});
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button,a,tr');
+  if (!b) return;
+  const d=b.dataset;
+  if (b.id==='stage-toggle') {
+    const stages=$('#pipeline');
+    stages.hidden=!stages.hidden;
+    b.setAttribute('aria-expanded',String(!stages.hidden));
+    b.lastChild.textContent=stages.hidden?' Show processing stages':' Hide processing stages';
+  }
+  if (d.switch) return openDoc(d.switch,d.target);
+  if (b.matches('[data-upload]')) fileInput.click();
+  if (d.demo) start(null,d.demo);
+  if (d.filter) {
+    filter=d.filter;
+    window.history.replaceState(null,'','/?filter='+encodeURIComponent(filter));
+    applyFilters();
+  }
+  if (d.url) location.assign(d.url);
+  if (d.tab) {
+    all('[data-tab]').forEach(t=>t.setAttribute('aria-selected',String(t===b)));
+    all('[data-panel]').forEach(t=>t.hidden=t.dataset.panel!==d.tab);
+  }
+  const row=b.closest('[data-locate]');
+  if (row) focusField(row);
+  const ocrRow=b.closest('[data-ocr-locate]');
+  if (ocrRow) focusOcrRow(ocrRow);
+  if (b.id==='zoom') {
+    const zoomed=$('.sheet').classList.toggle('zoomed');
+    b.setAttribute('aria-pressed',String(zoomed));
+    $('use',b).setAttribute('href','/static/icons.svg#zoom-'+(zoomed?'out':'in'));
+  }
+  if (d.open) $('#'+d.open).showModal();
+  if (b.matches('[data-close]')) b.closest('dialog').close();
+  if ((b.id==='confirm'||b.hasAttribute('data-confirm')) && b.form.reportValidity()) {
+    b.disabled=true;
+    HTMLFormElement.prototype.submit.call(b.form);
+  }
+});
+document.addEventListener('submit',e=>{
+  if (e.target.closest('#approve,dialog.quick')) e.preventDefault();
+});
+document.addEventListener('keydown',e=>{
+  if (e.key==='Enter' && e.target.closest('#approve,dialog.quick') && e.target.tagName!=='TEXTAREA') e.preventDefault();
+});
+
+function restoreQueueLink() {
+  const back=$('#return-queue');
+  if (!back || !document.referrer) return;
+  const from=new URL(document.referrer);
+  if (from.origin===location.origin && from.pathname==='/' && from.searchParams.has('filter'))
+    back.href='/'+from.search;
+}
+restoreQueueLink();
+
+async function poll() {
+  const view=$('#review');
+  if (!view || !['Processing','Ready','Needs review','Duplicate blocked'].includes(view.dataset.status)) return;
+  const running=view.dataset.status==='Processing';
+  try {
+    const res=await fetch('/api/runs/'+view.dataset.id+'/status',{cache:'no-store'});
+    if (!res.ok) throw Error();
+    const data=await res.json();
+    if (running && data.status==='Processing') {
+      data.stages.forEach((t,i)=>{
+        const el=all('.stages li')[i];
+        if (!el) return;
+        el.className=t.status;
+        $('small',el).textContent=t.summary;
+        $('time',el).textContent=t.duration_ms+' ms';
+        if (t.status==='running') $('#progress').textContent=t.name+' in progress…';
+      });
+    } else if (running || data.stamp!==view.dataset.stamp) {
+      if ($('dialog[open]') || $('form:focus-within',view)) {
+        notify('Evidence changed. Reopen the review before deciding.');
+      } else {
+        const result=await fetch(location.href,{cache:'no-store'});
+        if (!result.ok) throw Error();
+        const updated=new DOMParser().parseFromString(await result.text(),'text/html');
+        $('#main').replaceChildren(...$('#main',updated).childNodes);
+        restoreQueueLink();
+      }
+    }
+  } catch {
+    if ($('#progress')) $('#progress').textContent='Reconnecting to the review…';
+  }
+  setTimeout(poll,running ? 500 : 4000);
+}
+poll();
+window.addEventListener('pageshow',event=>{if(event.persisted) location.reload();});
+
+document.addEventListener('click',async e=>{
+  if(!e.target.closest('#copy-draft')) return;
+  const draft=$('#vendor-draft');
+  try {await navigator.clipboard.writeText(draft.value);notify('Draft copied. Review before sending.');}
+  catch {draft.select();notify('Use Ctrl+C to copy the selected draft.');}
+});
+
+async function monitorQueue(){
+  const version=$('#queue-version');
+  if (!version) return;
+  if (busy || $('dialog[open]')) return setTimeout(monitorQueue,document.querySelector('.run[data-status=Processing]')?500:5000);
+  try {
+    const res=await fetch('/api/queue/status',{cache:'no-store'});
+    if (!res.ok) throw Error();
+    if ((await res.json()).version!==version.dataset.version) {
+      const next=await fetch('/',{cache:'no-store'});
+      const root=new DOMParser().parseFromString(await next.text(),'text/html');
+      if (!$('#queue-version',root)) return;
+      const newHistory=$('#history',root);
+      const current=$('#history');
+      $('.scroll',current).replaceWith($('.scroll',newHistory));
+      $('#empty').replaceWith($('#empty',newHistory));
+      $('.metrics').replaceWith($('.metrics',root));
+      $('header').replaceWith($('header',root));
+      $('#main > .alert')?.remove();
+      if ($('#main > .alert',root)) $('#main').prepend($('#main > .alert',root));
+      version.dataset.version=$('#queue-version',root).dataset.version;
+      applyFilters();
+    }
+  } catch {notify('Could not refresh the inbox. Retrying…');}
+  setTimeout(monitorQueue,document.querySelector('.run[data-status=Processing]')?500:5000);
+}
+if ($('#queue-version')) setTimeout(monitorQueue,document.querySelector('.run[data-status=Processing]')?500:5000);

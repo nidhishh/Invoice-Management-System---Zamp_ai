@@ -1,0 +1,4 @@
+advance_id,vendor_id,po_id,paid_amount,amount_applied,currency
+ADV-7,V1,PO-B,5000,1000,INR
+ADV-12,V3,PO-D,15000,5000,INR
+ADV-15,V7,PO-G,20000,0,INR

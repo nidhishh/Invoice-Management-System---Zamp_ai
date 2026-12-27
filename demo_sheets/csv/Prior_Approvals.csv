@@ -1,0 +1,5 @@
+claim_id,vendor_id,invoice_number,approved_at,po_id,line_id,receipt_id,receipt_line_id,qty,gross,positive_variance
+opening-1,V1,INV-39,2026-12-12T09:00:00+00:00,PO-A,1,R-A,1,50,59000,0
+opening-2,V3,BPB-2026-101,2026-12-16T11:30:00+00:00,PO-D,1,GRN-301,1,40,18880,0
+opening-3,V4,DIP-2026-044,2026-12-17T14:15:00+00:00,PO-E,1,GRN-303,1,60,16800,0
+opening-4,V5,ACL-2026-019,2026-12-19T10:05:00+00:00,PO-F,1,GRN-305,1,2,8260,0

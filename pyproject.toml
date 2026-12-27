@@ -1,0 +1,22 @@
+# Standard Python src/ layout metadata so IDEs and test tools automatically locate zamp_ap.
+[project]
+name = "zamp-ap"
+version = "0.1.0"
+description = "Accounts payable invoice review, 3-way PO/GRN matching, and Gmail inbox sync"
+requires-python = ">=3.12"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# Tell setuptools that importable packages live under src/.
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+# Allow pytest (if installed) to resolve src/zamp_ap without manual PYTHONPATH.
+pythonpath = ["src"]
+testpaths = ["tests"]

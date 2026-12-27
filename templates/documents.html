@@ -1,0 +1,23 @@
+{% if records %}<div class="tabs doc-switch" role="tablist">
+<button role="tab" data-switch="invoice" aria-selected="true">Invoice PDF</button>
+<button role="tab" data-switch="orders" aria-selected="false">Purchase Order ({{records.orders|length}})</button>
+<button role="tab" data-switch="receipts" aria-selected="false">Goods Receipt ({{records.receipts|length}})</button></div>
+<div class="frame space-y-4" hidden data-doc="orders">
+{% for p in records.orders %}<article class="card pad stack" data-record="{{p.po_id}}">
+<div class="row"><h2>{{p.po_id}} · {{p.line_id}}</h2><span class="version">Approved v{{p.approved_version}}</span></div>
+<p>{{p.vendor_id}} → {{p.buyer_id}} · {{p.item_code}} · {{p.description}}</p>
+<div class="row">Ordered <b>{{p.ordered_qty}} {{p.unit}}</b></div>
+<div class="row">Contracted net rate <b>{{amount(p.net_rate)}} · {{p.tax_rate}}% GST</b></div>
+<div class="row">Gross limit <b>{{amount(p.gross_limit)}}</b></div>
+{% for a in records.history if a.po_id==p.po_id and a.line_id==p.line_id %}<p>Previously billed · {{a.invoice_number}} · {{a.qty}} {{p.unit}} · {{amount(a.gross)}}</p>{% endfor %}
+<div class="row">Open at review <b>{{p.open_qty}} {{p.unit}} · {{cash(p.open_value)}}</b></div>
+{% for l in r.comparison if l.po==p.po_id and l.delta %}<p class="warn">Net price difference {{cash(l.delta)}} ({{l.diff}})</p>{% endfor %}</article>
+{% else %}No linked order. Verify supplier and references.{% endfor %}</div>
+<div class="frame space-y-4" hidden data-doc="receipts">
+{% for h in records.receipts %}<article class="card pad stack" data-record="{{h.receipt_id}}">
+<div class="row"><h2>{{h.receipt_id}} · {{h.receipt_line_id}}</h2><span>{{h.received_on}}</span></div>
+<p>Independent buyer warehouse count · {{h.po_id}} / {{h.line_id}}</p>
+<div class="row">Counted <b>{{h.counted_qty}} {{h.unit}}</b></div>
+<div class="row">Previously billed <b>{{D(h.counted_qty)-D(h.free)}} {{h.unit}}</b></div>
+<div class="row">Unbilled at review <b>{{h.free}} {{h.unit}}</b></div></article>
+{% else %}No linked buyer receipt.{% endfor %}</div>{% endif %}

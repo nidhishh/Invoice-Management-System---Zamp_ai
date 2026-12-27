@@ -1,0 +1,60 @@
+<div hidden id="queue-version" data-version="{{queue_version}}"></div>
+{% if s.sync_error or s.mail_error %}<div class="alert">{{s.sync_error}} {{s.mail_error}} <a href="/imports" class="link">Check connections</a></div>{% endif %}
+<div class="row mb-6 flex-wrap gap-3"><div><h1>AP inbox</h1><p>{{'Individual approval' if central or policy.strict else 'Tier 0 active up to ' ~ amount(policy.limit)}} &middot; {{display_role}} workspace</p></div>
+<div class="actions">{% if not central %}
+<form method="post" action="/reset" onsubmit="return confirm('Start a fresh demo workspace? This session will leave the current demo.')">{{hidden()}}<button class="link">Reset Demo</button></form>
+<button class="secondary" data-open="demo">Try demo</button>
+{% if not runs %}<form method="post" action="/morning">{{hidden()}}<button class="primary">{{icon('play',14)}} Morning AP Inbox &middot; 6 PDFs</button></form>{% endif %}
+{% else %}<a class="link" href="/imports">{{s.gmail.email if s.gmail else 'Connect Gmail'}}</a>{% endif %}
+<button class="secondary" data-open="settings">Settings</button></div></div>
+<dialog id="settings"><div class="pad stack"><div class="row"><h2>Approval settings</h2><button data-close aria-label="Close">{{icon('x')}}</button></div>
+{% if central or human_only %}
+<p>Every approval requires confirmation. The limit applies to the gross invoice amount before advances.</p>
+{% if central and ap_cap is none %}<p>Approvals are on hold. Set AP_APPROVAL_LIMIT_INR in .env and restart the app.</p>
+{% else %}<p>AP executive limit {{cash(ap_cap) if central else amount(policy.finance)}}. Larger invoices go to the finance approver.</p>{% endif %}
+{% else %}<p>Limits apply to gross INR. New automatic approvals require two verified readings, exact prices and no contention.</p>
+{% if central and actor!='AP manager' %}<p>Sign in with the finance credential to edit policy.</p>{% else %}
+<form method="post" action="/policy">{{hidden()}}<button class="secondary" name="toggle" value="1" aria-pressed="{{'true' if policy.strict else 'false'}}">Strict Manual Mode &middot; {{'On' if policy.strict else 'Off'}}</button></form>
+<form class="stack" method="post" action="/policy">{{hidden()}}
+<label>Tier 0 maximum <input type="number" required min="0" name="limit" value="{{policy.limit}}"></label>
+<label>AP executive maximum <input type="number" required min="0" name="finance" value="{{policy.finance}}"></label>
+<button class="primary">Save thresholds</button></form>{% endif %}{% endif %}</div></dialog>
+<div class="metrics impact card">
+{% for label,value,tab,hint in [
+('Needs you',impact.needs,'Open','Actions assigned to you'),
+('Exceptions',work.values()|selectattr('bucket','equalto','Exceptions')|list|length,'Exceptions','Invoices with unresolved findings'),
+('Ready for approval',work.values()|selectattr('bucket','equalto','Ready')|list|length,'Ready','All invoices awaiting sign-off'),
+('Waiting',impact.waiting,'Waiting','Outstanding follow-ups'),
+('Ready for ERP',impact.erp,'Ready for ERP','Approved ledger entries'),
+('Touchless rate',impact.rate|string ~ '%','All','Automatic approvals and duplicate blocks divided by completed intake cases. Revisions count once.')] %}
+<button data-filter="{{tab}}" title="{{hint}}"><small>{{label}}</small><strong>{{value}}</strong></button>{% endfor %}</div>
+<section class="card history mt-5" id="history">
+<div class="row pad flex-wrap gap-3"><h2><span id="list-title">Needs you</span> <span class="count" id="count">{{runs|length}}</span></h2>
+<label class="search">{{icon('search')}}<input type="search" id="query" placeholder="Search invoice or supplier" aria-label="Search invoices"></label></div>
+<div class="filters">{% for k in ['Open','Exceptions','Ready','Waiting','Ready for ERP','Duplicate blocked','All'] %}<button class="pill" aria-pressed="{{'true' if loop.first else 'false'}}" data-filter="{{k}}">{{'Needs you' if k=='Open' else labels.get(k,k)}}</button>{% endfor %}</div>
+<div id="erp" hidden class="pad actions"><strong>Export ERP posting batch</strong><a class="primary" href="/erp/csv">CSV</a><a class="secondary" href="/erp/json">JSON</a><small>Current approvals only. No payment or ERP write.</small></div>
+<div class="scroll"><table><thead><tr><th>Action / invoice</th><th>Supplier</th><th>Owner</th><th class="num">Amount</th><th class="num">At risk</th><th>Age</th><th>Decision</th></tr></thead>
+<tbody>{% for a in runs %}{% set e=a.get('evidence',{}) %}{% set w=work[a.id] %}
+<tr class="run" data-status="{{a.status}}" data-bucket="{{w.bucket}}" data-mine="{{1 if w.mine else 0}}" data-waiting="{{'yes' if w.waiting else 'no'}}" data-url="/runs/{{a.id}}" {% if not w.mine and a.status!='Processing' %}hidden{% endif %}>
+<td><a class="link" href="/runs/{{a.id}}">{{w.action}}</a><small>{{e.invoice.value if e and e.invoice.value else a.name}}</small></td>
+<td>{{e.get('supplier',{}).get('value') or (a.get('mail') or {}).get('sender') or 'Unknown supplier'}}</td>
+<td>{{w.owner}}{% if w.waiting and a.followup %}<small>Check {{a.followup.next_check[:16]|replace('T',' ')}} UTC</small>{% endif %}</td>
+<td class="num">{{amount(e.gross.value,e.currency.value) if e and e.gross.verified else 'Unknown'}}</td>
+<td class="num">{{cash(w.risk) if w.risk else 'Unknown' if w.bucket=='Exceptions' else '-'}}</td><td>{{w.age}}</td>
+<td>{% if w.bucket=='Ready' and w.mine and routes[a.id]==actor and not a.competition %}{% include 'queue_approval.html' %}
+{% elif w.waiting %}<span class="badge ready">Waiting</span><small>{{w.decision}}</small>
+{% elif a.competition and w.bucket=='Exceptions' %}<span class="badge needs">Contention</span>
+{% else %}{{badge(a.status)}}{% if a.decision and a.decision.automatic %}<small>Tier 0 STP</small>{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+<div class="empty" id="empty" {% if runs %}hidden{% endif %}><span class="tile">{{icon('inbox',22)}}</span><h3>Inbox clear</h3><p>Upload PDFs or run the morning inbox.</p></div></section>
+<a class="link mt-4" href="/balances" title="{% for k,v in po.items() %}{{k[0]}} {{cash(v[1])}} {% endfor %}{% for h in s.data.Receipts %}{{h.receipt_id}} · {{rec[(h.receipt_id,h.receipt_line_id)]}} {{h.unit}} {% endfor %}">Open PO balance {{cash(balance)}}</a>
+<button class="drop" data-upload id="drop"><span class="cloud">{{icon('cloud-upload',23)}}</span><span><b>Drop invoice PDFs here</b> or <em>browse files</em><small>Up to 6 PDFs, 8 MB each, 12 MB combined</small></span></button>
+{% if not central %}<dialog id="demo" style="width:min(1000px,94vw)"><div class="pad"><div class="row"><h2>Demo workspace</h2><button data-close aria-label="Close">{{icon('x')}}</button></div><div class="row mt-6 mb-3"><h2>Sample invoices</h2><span class="muted text-xs">Synthetic data · Uses current balances</span></div>
+<div class="examples">{% for ref,title in [('42','Consolidated bill'),('43','Competing claim'),('44','Price variance'),('45-unfamiliar','Delivery ref only'),('46-scan','Scanned invoice')] %}
+<article class="card"><div class="flex gap-2 items-center">{{icon('file-text',16)}}<b>INV-{{ref[:2]}}</b></div><p>{{title}}</p><button data-demo="INV-{{ref}}.pdf">{{icon('play',13)}} Run Live</button></article>{% endfor %}</div>
+<section class="card row pad mt-5"><div><h3>Clean supplier email</h3><p>Receive INV-42 as an email attachment. Check both orders and confirm approval.</p></div>
+<form method="post" action="/sample-mail">{{hidden()}}<input type="hidden" name="scenario" value="clean"><button class="secondary">{{icon('inbox')}} Simulate clean email</button></form></section>
+<section class="card row pad mt-5"><div><h3>Supplier correction walkthrough</h3><p>Receive a synthetic email with a price mismatch. Request a correction to try the linked reply.</p></div>
+<form method="post" action="/sample-mail">{{hidden()}}<button class="secondary">{{icon('inbox')}} Simulate incoming email</button></form></section>
+{% if ai=='Local Fallback' %}<p class="mt-3 text-xs">Scans need Gemini and Tesseract. The local reader flags them for review.</p>{% endif %}
+
+</div></dialog>{% endif %}

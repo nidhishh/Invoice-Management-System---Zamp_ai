@@ -1,0 +1,5 @@
+po_id,component,agreed_amount,cap,proof_required
+PO-A,freight,,1500,yes
+PO-B,packaging,500,800,no
+PO-D,freight,,2000,yes
+PO-E,pallet_handling,600,1000,no

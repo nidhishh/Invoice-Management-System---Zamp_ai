@@ -1,0 +1,13 @@
+po_id,line_id,vendor_id,buyer_id,item_code,description,unit,ordered_qty,net_rate,tax_rate,gross_limit,currency,approved_version
+PO-A,1,V1,B-01,MTR-10,Industrial electric motor,EA,100,1000,18,118000,INR,1
+PO-B,1,V1,B-01,MTR-10,Industrial electric motor,EA,20,1000,18,23600,INR,1
+PO-C,1,V2,B-01,DRV-20,Drive controller,EA,12,2000,18,28320,INR,1
+PO-D,1,V3,B-01,BRG-6205,Deep groove ball bearing 6205,EA,150,400,18,70800,INR,1
+PO-D,2,V3,B-01,BRG-6308,Heavy duty roller bearing 6308,EA,50,1200,18,70800,INR,1
+PO-E,1,V4,B-01,PKG-CRT,Export corrugated shipping crate,EA,200,250,12,56000,INR,1
+PO-E,2,V4,B-01,PKG-FOAM,Anti-static foam insert set,SET,200,100,18,23600,INR,1
+PO-F,1,V5,B-01,CAL-TRQ,Torque sensor annual calibration,JOB,10,3500,18,41300,INR,1
+PO-G,1,V7,B-01,SWG-MCB,3-phase industrial MCB panel,EA,15,4500,18,79650,INR,1
+PO-G,2,V7,B-01,SWG-RLY,Overload protection relay,EA,30,800,18,28320,INR,1
+PO-H,1,V6,B-01,FRT-PLT,Scheduled factory pallet haulage,TRIP,8,5000,12,44800,INR,1
+PO-H,2,V3,B-01,BRG-SEAL,High-temp shaft oil seal,EA,80,150,18,14160,INR,1

@@ -1,0 +1,202 @@
+# Package-qualified imports so rules resolves siblings under zamp_ap.
+from zamp_ap import advances
+from zamp_ap.pipeline import check_stages
+from collections import defaultdict
+from datetime import datetime, timezone, timedelta, date
+from zamp_ap.procurement import D, money, number, balances, key, receipt, normalize, authorized
+from zamp_ap.reader import numbers
+
+def cash(p):
+    return f"₹{D(p)/100:,.2f}"
+
+def within(delta, expected):
+    return abs(delta)<=200000 and abs(delta)*100<=expected*2
+
+def history(rows,vendor,positive,now):
+    claims={}
+    for a in rows:
+        if a['vendor_id']!=vendor: continue
+        ts=datetime.fromisoformat(a['approved_at'])
+        if not ts.tzinfo: ts=ts.replace(tzinfo=timezone.utc)
+        claims.setdefault(a['claim_id'],[ts,0])[1]+=money(a['positive_variance'])
+    recent=sorted(claims.values(),reverse=True)
+    return (sum(x>0 for _,x in recent[:4])+int(positive>0),
+            positive+sum(x for t,x in recent if now-t<=timedelta(days=30)))
+
+def rejected_history(state, prior, current):
+    # One verified exposure per claim and supplier invoice, even after resubmission.
+    known={(a['vendor_id'],normalize(a['invoice_number'])) for a in prior}
+    claimed={a['claim_id'] for a in prior}
+    claimed.add(current['claim'])
+    known.add((current['vendor'],normalize(current['evidence']['invoice']['value'])))
+    for old in reversed(list(state['runs'].values())):
+        if old['status']!='Rejected' or not old.get('verified_overcharge'): continue
+        identity=(old['vendor'],normalize(old['evidence']['invoice']['value']))
+        if old['claim'] in claimed or identity in known: continue
+        claimed.add(old['claim'])
+        known.add(identity)
+        yield dict(vendor_id=old['vendor'],claim_id=old['claim'],approved_at=old['decision']['time'],
+                   positive_variance=old['verified_overcharge'])
+
+def review(state,r,now,advance=None):
+    data=state['data']
+    prior=data['Prior_Approvals']+state['posted']
+    po,rec=balances(data,state['posted'])
+    checks,alloc,usage=[],[],{}
+    def check(name,ok,detail):
+        checks.append(dict(name=name,ok=ok,detail=detail))
+    e=r['evidence']
+    def read(k):
+        f=e[k]
+        if not f['verified']: return None
+        if k.split('.')[-1] in numbers:
+            try:
+                v=number(f['value'])
+                if v>=0 and (k.split('.')[-1] not in ['gross','net','tax'] or money(v)==100*v): return v
+            except (ValueError,ArithmeticError): pass
+            return None
+        return f['value'] or None
+    # Never auto-clear an image-only scan read by a single OCR engine without an independent second read.
+    if r.get('single_reader'):
+        check('Dual-reader check',False,'Only one reader supplied the evidence. Enable Gemini for a second reading and verify the printed values.')
+    for k,f in e.items():
+        if read(k) is None and not (k.endswith(('.po','.receipt')) and not f['value']):
+            check('Reading · '+k,None,f"Verify {f['value'] or 'missing value'} against the PDF")
+    # Accept ISO dates as well as common printed formats (e.g., "Aug 31, 2013").
+    from zamp_ap.reader import _normalize_date
+    parsed_date=_normalize_date(read('date') or '')
+    if not parsed_date: check('Invoice date',False,'Confirm the printed date in YYYY-MM-DD format')
+    check('Currency',read('currency')=='INR','Expected INR · read '+str(read('currency')))
+    vendor=next((v for v in data['Vendors'] if v['identity_reference']==read('identity')),None)
+    vid=vendor['vendor_id'] if vendor else ''
+    check('Supplier',bool(vendor and vendor['status'].lower()=='approved' and vendor['legal_name'].casefold()==str(read('supplier')).casefold()),
+          f"{read('supplier')} · {read('identity')} · "+(vendor['status']+' / '+vendor['legal_name'] if vendor else 'Unknown identity'))
+    check('Buyer',any(p['buyer_id']==read('buyer') and p['vendor_id']==vid for p in data['PO_Lines']),f"Billed to {read('buyer')} · must match the supplier’s order")
+    inv=normalize(read('invoice') or '')
+    copies=[a['claim_id'] for a in prior if a['vendor_id']==vid and normalize(a['invoice_number'])==inv]
+    duplicate=bool(vid and inv and copies)
+    for other in state['runs'].values():
+        if other['claim']==r['claim'] or other['status'] in ['Rejected','Superseded','Processing','Failed']: continue
+        same=r['hash']==other['hash']
+        if same and other['status']=='Approved': duplicate=True
+        if same or (vid and other.get('vendor')==vid and inv==normalize(other['evidence']['invoice']['value'])):
+            copies.append(other['claim'])
+    check('Duplicate risk',not copies if inv and vid else None,'Compare '+', '.join(sorted(set(copies))) if copies else ('No matching claim' if inv and vid else 'Verify supplier and invoice number'))
+    r['vendor']=vid
+    if advance: advance(4)
+    matches={}
+    comparison=[]
+    for i in range(1,r['count']+1):
+        def get(k): return read(f'{i}.{k}')
+        candidates=[(p,h) for p in data['PO_Lines'] for h in data['Receipts']
+            if key(h)==key(p) and p['vendor_id']==vid and p['buyer_id']==read('buyer')
+            and p['item_code']==get('code') and p['unit']==get('unit')
+            and (not get('po') or p['po_id']==get('po')) and (not get('receipt') or h['receipt_id']==get('receipt'))]
+        matches[i]=candidates
+        row={k:e[f'{i}.{k}']['value'] for k in ('code','description','qty','rate','basis','percent','po','receipt')}
+        comparison.append(row)
+        if len(candidates)==1:
+            p,h=candidates[0]
+            row.update(po=p['po_id'],receipt=h['receipt_id'],ordered=p['ordered_qty'],received=h['counted_qty'],
+                       billed=str(D(h['counted_qty'])-rec[receipt(h)]),po_rate=p['net_rate'],
+                       available=str(min(po[key(p)][0],rec[receipt(h)])))
+    if advance: advance(5)
+    if not r['count']: check('Goods',None,'No readable lines. Check the layout or scan.')
+    gross_sum=net_sum=positive=0
+    all_gross=all_net=True
+    def consume(label,available,amount,unit):
+        u=usage.setdefault(label,dict(available=str(available),requested='0',unit=unit))
+        u['requested']=str(D(u['requested'])+amount)
+    for i in range(1,r['count']+1):
+        def get(k): return read(f'{i}.{k}')
+        label=f"Line {i} · "
+        q,rate,pct,total,basis=[get(k) for k in ['qty','rate','percent','gross','basis']]
+        if total is None: all_gross=False
+        else: gross_sum+=money(total)
+        net=None
+        if None in (q,rate,pct) or basis not in ('incl','excl') or q<=0 or rate<=0 or pct>100:
+            check(label+'Arithmetic',None,'Verify quantity, rate, tax and tax basis')
+            all_net=False
+        else:
+            factor=1+pct/100
+            net=money(q*rate/(factor if basis=='incl' else 1))
+            net_sum+=net
+            ext=money(q*rate*(factor if basis=='excl' else 1))
+            check(label+'Extension',None if total is None else ext==money(total),f"{q} × {rate} ({basis} {pct}%) → {cash(ext)} · printed {total}")
+        candidates=matches[i]
+        if len(candidates)!=1:
+            check(label+'Order and receipt',False,'Multiple candidates – '+', '.join(p['po_id']+'/'+h['receipt_id'] for p,h in candidates) if candidates else f"No supported link for {get('code')} {get('unit')} / {get('po')} / {get('receipt')}. Verify references and units.")
+            continue
+        p,h=candidates[0]
+        k,b=key(p),receipt(h)
+        link='Explicit' if get('po') and get('receipt') else 'Inferred'
+        check(label+link,True,f"{get('code')} · {get('description')} ↔ {p['description']} · {k[0]} ordered {p['ordered_qty']} · {b[0]} received {h['counted_qty']} on {h['received_on']} · billed {D(h['counted_qty'])-rec[b]} previously")
+        check(label+'Tax',None if pct is None else pct==D(p['tax_rate']),f"{pct}% billed / {p['tax_rate']}% agreed")
+        for term in data['Terms']:
+            if term['po_id']==k[0]: check(label+'Terms',False,f"Verify {term['component']} · agreed {term['agreed_amount']} · cap {term['cap']} · proof required {term['proof_required']}")
+        if q is None or q<=0:
+            check(label+'Capacity',None,f"Need quantity · order open {po[k][0]} · receipt open {rec[b]}")
+            continue
+        consume('Order '+' / '.join(k),po[k][0],q,p['unit'])
+        consume('Receipt '+' / '.join(b),rec[b],q,p['unit'])
+        value_key='Value '+' / '.join(k)
+        requested=D(usage['Order '+' / '.join(k)]['requested'])
+        usage[value_key]=dict(available=str(po[k][1]),requested=str(po[k][1]-authorized(p,po[k][0]-requested)),unit='paise')
+        if net is None or total is None:
+            check(label+'Price',None,f"Need reliable line amounts · agreed net rate {p['net_rate']}")
+            continue
+        expected=money(q*D(p['net_rate']))
+        delta=net-expected
+        diff=f"{100*D(delta)/expected:+.2f}%" if expected else 'zero basis'
+        check(label+'Net price',within(delta,expected),f"{cash(net)} billed / {cash(expected)} agreed at {p['net_rate']} per unit · difference {cash(delta)} ({diff}) · limits ₹2,000 and 2%")
+        comparison[i-1].update(delta=delta,diff=diff,net_rate=str(D(net)/100/q),gross_delta=money(total)-authorized(p,q))
+        positive+=max(delta,0)
+        alloc.append(dict(claim_id=r['claim'],vendor_id=vid,invoice_number=read('invoice'),po_id=k[0],line_id=k[1],receipt_id=b[0],receipt_line_id=b[1],qty=str(q),ppv=str(D(delta)/100),po_gross=str(D(authorized(p,q))/100),gross=str(total),net=str(D(net)/100),tax=str(total-D(net)/100),positive_variance=str(D(max(delta,0))/100)))
+    for name,amount,valid in [('net',net_sum,all_net),('gross',gross_sum,all_gross),('tax',gross_sum-net_sum,all_gross and all_net)]:
+        v=read(name)
+        check('Invoice '+name,amount==money(v) if valid and v is not None else None,f"Printed {v} · "+('calculated '+cash(amount) if valid else 'requires readable lines'))
+    advances.reconcile(state,r,alloc,usage,check,cash)
+    r['due_paise']=gross_sum-sum(a['paise'] for a in r['advances'])
+    if state.get('sync_error'): check('Procurement sync',False,state['sync_error'])
+    if r.get('link_hold'): check('Email linkage',False,r['link_hold'])
+    if r.get('parent') and state['runs'][r['parent']]['status'] in ('Rejected','Superseded'):
+        prior_vendor=state['runs'][r['parent']].get('vendor')
+        if prior_vendor and vid!=prior_vendor: check('Replacement supplier',False,'The supplier differs from the original claim.')
+    for name,u in usage.items():
+        a,t=D(u['available']),D(u['requested'])
+        check(name,t<=a,'Within capacity' if t<=a else 'Short by '+(cash(t-a) if u['unit']=='paise' else f"{t-a} {u['unit']}"))
+    # Rejection cannot turn a reading error, ambiguous match or duplicate into vendor history.
+    reliable=all(c['ok'] or c['name'].endswith('Net price') or c['name'].startswith(('Order ','Receipt ','Value ')) for c in checks)
+    r['verified_overcharge']=str(D(positive)/100) if reliable and positive and not copies and len(alloc)==r['count'] else None
+    count,amount=history(prior+list(rejected_history(state,prior,r)),vid,positive,now)
+    # Freeze the exact source rows with each decision so later imports cannot rewrite the evidence.
+    linked={key(p) for group in matches.values() for p,h in group}
+    for row in comparison:
+        linked.update(key(p) for p in data['PO_Lines'] if p['vendor_id']==vid and p['po_id']==row['po'])
+    r['records']=dict(orders=[dict(p,open_qty=str(po[key(p)][0]),open_value=po[key(p)][1]) for p in data['PO_Lines'] if key(p) in linked],
+                      receipts=[dict(h,free=str(rec[receipt(h)])) for h in data['Receipts'] if key(h) in linked],
+                      history=[a for a in prior if key(a) in linked])
+    r['comparison']=comparison
+    check('Supplier variance',count<3 and amount<500000 if vid and len(alloc)==r['count'] and not copies else None,
+          f"{count} positive claims in last five · {cash(amount)} in 30 days · review at 3 claims or ₹5,000")
+    r.update(checks=checks,usage=usage,alloc=alloc,vendor=vid,competition={},snapshot=state['version'],
+             status='Duplicate blocked' if duplicate else 'Ready' if all(c['ok'] for c in checks) else 'Needs review')
+
+def refresh(state,active=None,advance=None):
+    pending=[r for r in state['runs'].values() if r['status'] in ('Ready','Needs review','Duplicate blocked')]
+    now=datetime.now(timezone.utc)
+    for r in pending: review(state,r,now,advance if active is r else None)
+    for r in pending: check_stages(r)
+    groups=defaultdict(dict)
+    for r in pending:
+        if r['status']=='Duplicate blocked': continue
+        for k,u in r['usage'].items():
+            groups[k][r['id']]=u['requested']
+    for k,members in groups.items():
+        if len(members)<2: continue
+        total=sum(map(D,members.values()))
+        for rid in members:
+            r=state['runs'][rid]
+            gap=total-D(r['usage'][k]['available'])
+            if gap>0: r['competition'][k]=dict(total=str(total),gap=str(gap),members=members)
+

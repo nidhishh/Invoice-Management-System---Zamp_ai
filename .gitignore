@@ -1,0 +1,23 @@
+.venv/
+.cache/
+__pycache__/
+*.py[cod]
+*.sqlite*
+.env
+.secret
+*.log
+*.zip
+*.webm
+# Local backup archives and demo recordings kept outside Git history
+local_artifacts/
+# Excel and Microsoft Office temporary lock files
+~$*
+# Test, coverage, build, and OS metadata artifacts
+.pytest_cache/
+.coverage
+dist/
+build/
+*.egg-info/
+.DS_Store
+Thumbs.db
+

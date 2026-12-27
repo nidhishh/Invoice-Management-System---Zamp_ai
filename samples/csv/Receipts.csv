@@ -1,0 +1,4 @@
+receipt_id,receipt_line_id,po_id,line_id,counted_qty,unit,received_on
+R-A,1,PO-A,1,80,EA,2026-12-10
+R-B,1,PO-B,1,20,EA,2026-12-10
+DC-719,1,PO-C,1,12,EA,2026-12-14

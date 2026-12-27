@@ -1,0 +1,13 @@
+{% if r.mail %}<section class="card pad stack">
+<h3>{{'Synthetic supplier email' if not central else 'Supplier email'}}</h3>
+{% if not central and (r.status=='Rejected' or r.requested or (task.waiting and r.followup and r.followup.to=='Supplier')) and not r.child and r.mail.message=='example-original' %}
+<form method="post" action="/claims/{{r.id}}/sample-mail">{{hidden(r)}}<button class="secondary">Simulate corrected reply</button></form>{% endif %}<div><b>{{r.mail.subject}}</b><p>{{r.mail.sender}} · {{r.name}}</p><small>Thread {{r.mail.thread}}</small></div>
+{% if r.link_hold and active %}<form action="/claims/{{r.id}}/resolve" class="stack" method="post">{{hidden(r)}}
+<label>Match reply to <select required name="parent"><option value="">Choose a claim</option>
+{% for other in s.runs.values() if (other.status=='Rejected' or other.requested) and other.id!=r.id and not other.child and other.vendor==r.vendor %}<option value="{{other.id}}">{{other.evidence.invoice.value}} · {{other.name}}</option>{% endfor %}
+<option value="separate">Separate invoice</option></select></label><input name="reason" type="text" required placeholder="Evidence for your choice"><button class="secondary">Save and recheck</button></form>{% endif %}
+</section>{% endif %}
+{% if r.requested and not r.child %}<section class="card pad"><h3>Waiting for supplier</h3><p>Correction requested {{r.requested[:16]|replace('T',' ')}} UTC. A replacement will be checked again.</p>{% if active %}<form method="post" action="/claims/{{r.id}}/resume">{{hidden(r)}}<button class="secondary">Resume review</button></form>{% endif %}</section>{% endif %}
+{% if draft and not task.waiting and not r.child and not r.requested %}<section class="card pad stack"><div class="row"><h3>Vendor clarification</h3><small>Draft only · AP sends</small></div>
+<textarea id="vendor-draft" rows="7" aria-label="Vendor email draft">{{draft}}</textarea><button type="button" class="secondary" id="copy-draft">Copy draft</button>
+{% if r.status in ('Rejected','Needs review') %}<form method="post" action="/claims/{{r.id}}/{{'follow-up' if r.status=='Rejected' else 'clarify'}}">{{hidden(r)}}<button class="secondary">I sent the request · Await reply</button></form>{% endif %}</section>{% endif %}

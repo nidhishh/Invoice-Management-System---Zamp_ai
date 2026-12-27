@@ -1,0 +1,22 @@
+{% macro icon(name,size=17) -%}<svg aria-hidden="true" class="ico" width="{{size}}" height="{{size}}" viewBox="0 0 24 24"><use href="/static/icons.svg#{{name}}"/></svg>{%- endmacro %}
+{% macro hidden(item=none) -%}<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="key" value="{{uid()}}">{% if item %}<input type="hidden" name="stamp" value="{{stamp(item)}}">{% endif %}{%- endmacro %}
+{% set labels={'Ready':'Ready for Approval','Needs review':'Needs Review','Duplicate blocked':'Duplicate Blocked'} %}
+{% macro badge(status) -%}<span class="badge {{status.split()[0]|lower}}" title="{{'Ready for approval' if status=='Ready' else status}}">{{labels.get(status,status)}}</span>{%- endmacro %}
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{'Invoice review' if r else 'Accounts payable'}} · Zamp</title>
+<link rel="preload" href="/static/Inter-Latin-Variable.woff2" as="font" type="font/woff2" crossorigin>
+{# Version static CSS/JS URLs with file mtime so browsers always load the latest assets after edits. #}
+<link rel="stylesheet" href="{{asset('app.css')}}"><script src="{{asset('app.js')}}" defer></script><link rel="stylesheet" href="{{asset('worker.css')}}"></head>
+<body data-page="{{page}}">
+<aside>
+<a class="brand" href="/" aria-label="Zamp home"><svg width="31" height="31" viewBox="0 0 32 32" fill="#1d4ed8"><path d="M5 4H29L24 11H0ZM12 13H24L10 28H3ZM16 21H32L27 28H10Z"/></svg><span>zamp</span></a>
+<div class="side-label">Accounts payable</div>
+<nav>{% for id,url,title,ic in [('queue','/','Invoices Queue','inbox'),('balances','/balances','Balances','wallet'),('imports','/imports','Data Import','database')] %}
+<a title="{{title}}" class="{{'current' if page==id or (r and id=='queue')}}" href="{{url}}">{{icon(ic,19)}}<span>{{title}}</span></a>{% endfor %}</nav>
+<div class="profile"><b>AP</b><span>{{display_role}}<small>{{'Central workspace' if central else s.reviewer}}</small></span></div></aside>
+<div class="shell"><header><div class="flex items-center gap-3 min-w-0">{{icon('building-2',18)}}<span class="truncate workspace" title="{{s.dataset}}">{{"AP inbox · " if central}}{{s.dataset}}</span><span class="version">v{{s.version}}</span></div>
+<div class="flex items-center gap-4">{% if not central %}<form action="{{'/claims/' ~ r.id if r else ''}}/role" method="post">{{hidden()}}<input type="hidden" name="role" value="{{'AP manager' if display_role=='AP' else 'AP executive'}}"><button class="secondary" title="Switch demo role">{{display_role}} &#8644;</button></form>{% endif %}<span class="reader">{{icon('sparkles',15)}}{{ai}}</span><button class="primary" data-upload>{{icon('plus')}} Upload Invoice</button></div></header>
+<main id="main">{% if r %}{% include 'review.html' %}{% elif page=='queue' %}{% include 'queue.html' %}{% else %}{% include 'records.html' %}{% endif %}</main></div>
+<form id="upload" enctype="multipart/form-data" action="/uploads" method="post" hidden>{{hidden()}}<input type="file" name="files" multiple accept=".pdf,application/pdf"></form>
+<div role="status" id="notice" hidden></div>
+</body></html>

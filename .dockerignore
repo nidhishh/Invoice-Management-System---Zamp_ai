@@ -1,0 +1,14 @@
+*
+# Allow only runtime code, dependencies, UI assets, and sample fixtures into the Docker image.
+!requirements.txt
+!src/
+!src/**
+!templates/
+!templates/**
+!static/
+!static/**
+!samples/
+!samples/*.pdf
+!samples/procurement*.xlsx
+!samples/csv/
+!samples/csv/*.csv
