@@ -46,3 +46,9 @@ details[open]>summary{margin-bottom:8px}
 .review-choice>.review-proof{padding:0 0 22px}
 .review-choice>.choice-actions{padding:0;margin-top:22px}
 .viewer [data-doc="invoice"]>.row{padding:9px 14px}
+
+#waiting-list td{vertical-align:top;padding:16px 14px}
+#waiting-list small{display:block;margin-top:5px}
+#waiting-list .request-text{white-space:pre-wrap;overflow-wrap:anywhere;min-width:220px;max-width:440px;line-height:1.5}
+#waiting-list .chase td:last-child a{color:#b45309}
+#waiting-list time{white-space:nowrap}

@@ -93,6 +93,30 @@ def issue(r):
     if r.get('competition'): return ('Compare claims','AP','The combined claims exceed available capacity. Check delivery evidence before selecting which claim to approve.')
     return ('Review exception','AP',(bad[0] if bad else 'Verification')+' needs attention. Review the supporting evidence before continuing.')
 
+def waiting_item(r,owner,at):
+    """An assignment is not evidence that a message went out."""
+    follow=r.get('followup') or {}
+    sent=follow.get('state')=='dispatched'
+    requested=r.get('requested')
+    if not sent and not requested:
+        return dict(who=owner,message='No message sent',channel='Assigned',when='',
+                    due='',action='View assignment',chase=False)
+    def stamp(value):
+        try:
+            dt=datetime.fromisoformat(value)
+            return dt.astimezone(timezone.utc) if dt.tzinfo else None
+        except (ValueError,TypeError):
+            return None
+    when=stamp(follow.get('time') if sent else requested)
+    due=stamp(follow.get('next_check')) if sent else None
+    if not due and when: due=when+timedelta(days=1)
+    chase=bool(due and due<=at)
+    return dict(who=follow.get('to','Supplier') if sent else 'Supplier',
+                message=follow.get('message') if sent else 'Correction requested. Original message unavailable.',
+                channel='Simulated' if sent and follow.get('channel')=='Demo outbox' else 'Sent externally',
+                when=when.isoformat() if when else '',due=due.isoformat() if due else '',
+                action='Follow up now' if chase else 'Check for reply',chase=chase)
+
 def route(s,r,role):
     st=r['status']
     decision={'Approved':'approved','Rejected':'rejected','Duplicate blocked':'blocked'}.get(st,'pending')

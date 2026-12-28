@@ -31,18 +31,28 @@
 <label class="search">{{icon('search')}}<input type="search" id="query" placeholder="Search invoice or supplier" aria-label="Search invoices"></label></div>
 <div class="filters">{% for k in ['Open','Ready','Exceptions','Waiting','History','Ready for ERP','All'] %}<button class="pill" aria-pressed="{{'true' if loop.first else 'false'}}" data-filter="{{k}}">{{{'Open':'My inbox','Ready':'Ready to approve','Exceptions':'Needs your decision','Waiting':'Waiting on others'}.get(k,k)}}</button>{% endfor %}</div>
 <div id="erp" hidden class="pad actions"><strong>Export ERP posting batch</strong><a class="primary" href="/erp/csv">CSV</a><a class="secondary" href="/erp/json">JSON</a><small>Current approvals only. No payment or ERP write.</small></div>
-<div class="scroll"><table><thead><tr><th>Action / invoice</th><th>Supplier</th><th>Owner</th><th class="num">Amount</th><th class="num">Gross excess</th><th>Age</th><th>Decision</th></tr></thead>
+<div class="scroll"><table id="invoice-list"><thead><tr><th>Action / invoice</th><th>Supplier</th><th>Owner</th><th class="num">Amount</th><th class="num">Gross excess</th><th>Age</th><th>Decision</th></tr></thead>
 <tbody>{% for a in runs %}{% set e=a.get('evidence',{}) %}{% set w=work[a.id] %}
 <tr class="run" data-status="{{a.status}}" data-bucket="{{w.bucket}}" data-mine="{{1 if w.mine else 0}}" data-waiting="{{'yes' if w.waiting else 'no'}}" data-url="/runs/{{a.id}}" {% if not w.mine and a.status!='Processing' %}hidden{% endif %}>
 <td><a class="link" href="/runs/{{a.id}}">{{w.action}}</a><small>{{e.invoice.value if e and e.invoice.value else a.name}}</small></td>
 <td>{{e.get('supplier',{}).get('value') or (a.get('mail') or {}).get('sender') or 'Unknown supplier'}}<small>{{w.summary}}</small></td>
-<td>{{w.owner}}{% if w.waiting and a.followup %}<small>Check {{a.followup.next_check[:16]|replace('T',' ')}} UTC</small>{% endif %}</td>
+<td>{{w.owner}}</td>
 <td class="num">{{amount(e.gross.value,e.currency.value) if e and e.gross.verified else 'Unknown'}}</td>
 <td class="num">{{cash(w.excess) if w.excess else '—'}}</td><td>{{w.age}}</td>
 <td>{% if w.bucket=='Ready' and w.mine and routes[a.id]==actor and not a.competition %}{% include 'queue_approval.html' %}
 {% elif w.waiting %}<span class="badge ready">Waiting</span><small>{{w.decision}}</small>
 {% elif a.competition and w.bucket=='Exceptions' %}<span class="badge needs">Contention</span>
-{% else %}{{badge(a.status)}}{% if a.decision and a.decision.automatic %}<small>Tier 0 STP</small>{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}{{badge(a.status)}}{% if a.decision and a.decision.automatic %}<small>Tier 0 STP</small>{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table>
+<table hidden id="waiting-list"><thead><tr><th>Invoice</th><th>Waiting on</th><th>Request</th><th>Sent</th><th>Next action</th></tr></thead><tbody>
+{% for a in runs if work[a.id].waiting %}
+{% set info=work[a.id].wait %}{% set e=a.get('evidence',{}) %}
+<tr class="waiting-row" data-due="{{info.due}}" data-url="/runs/{{a.id}}#more">
+<td><a class="link" href="/runs/{{a.id}}#more">{{e.get('invoice',{}).get('value') or a.name}}</a><small>{{e.get('supplier',{}).get('value')}}</small></td>
+<td>{{info.who}}<small>{{info.channel}}</small></td>
+<td class="request-text">{{info.message}}</td>
+<td>{% if info.when %}<time datetime="{{info.when}}">{{info.when[:16]|replace('T',' ')}} UTC</time>{% else %}—{% endif %}</td>
+<td><a class="link" href="/runs/{{a.id}}#more">{{info.action}}</a>{% if info.due %}<small>Check <time datetime="{{info.due}}">{{info.due[:16]|replace('T',' ')}} UTC</time></small>{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
 <div class="empty" id="empty" {% if runs %}hidden{% endif %}><span class="tile">{{icon('inbox',22)}}</span><h3>Inbox clear</h3><p>Upload PDFs or run the morning inbox.</p></div></section>
 <a class="link mt-4" href="/balances" title="{% for k,v in po.items() %}{{k[0]}} {{cash(v[1])}} {% endfor %}{% for h in s.data.Receipts %}{{h.receipt_id}} · {{rec[(h.receipt_id,h.receipt_line_id)]}} {{h.unit}} {% endfor %}">Open PO balance {{cash(balance)}}</a>
 <button class="drop" data-upload id="drop"><span class="cloud">{{icon('cloud-upload',23)}}</span><span><b>Drop invoice PDFs here</b> or <em>browse files</em><small>Up to 6 PDFs, 8 MB each, 12 MB combined</small></span></button>

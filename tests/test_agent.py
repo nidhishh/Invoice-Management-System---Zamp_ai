@@ -134,3 +134,26 @@ class Cases(unittest.TestCase):
             self.assertIn('class="quiet-reject"',panel)
             self.assertIn('<details id="more" class="review-details"><summary>Details</summary>',page.text)
             self.assertNotRegex(panel.lower(),r'finding|variance|offline rules|gross')
+
+    def test_waiting_inbox(self):
+        page=self.flow.upload(44)
+        for op,fields in [('draft',dict(to='Supplier',message='Check <rate>')),
+                          ('dispatch',dict(to='Supplier',message='Check <rate>',confirmed='yes')),
+                          ('responded',dict(reason='Corrected rate'))]:
+            page=self.flow.c.post(self.flow.route(page,op),data=self.flow.form(page,**fields))
+            self.assertEqual(page.status_code,200)
+            table=self.flow.c.get('/?filter=Waiting').text.split('id="waiting-list"')[1].split('</table>')[0]
+            self.assertEqual('waiting-row' in table,op=='dispatch')
+            if op=='dispatch':
+                for label in ('INV-44','Supplier','Check &lt;rate&gt;','Sent externally','Check for reply','datetime='):
+                    self.assertIn(label,table)
+
+    def test_waiting_chase_and_assignment(self):
+        from datetime import datetime,timezone
+        now=datetime(2026,12,28,tzinfo=timezone.utc)
+        request=app.worker.waiting_item(dict(requested='2026-12-26T12:00:00Z'),'AP',now)
+        self.assertEqual(request['action'],'Follow up now')
+        assigned=app.worker.waiting_item(dict(followup=dict(state='draft',message='unsent')),'Finance Approver',now)
+        self.assertEqual(assigned['channel'],'Assigned')
+        self.assertFalse(assigned['when'])
+        self.assertEqual(assigned['message'],'No message sent')

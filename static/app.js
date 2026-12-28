@@ -57,12 +57,35 @@ if (drop) {
   $('#query').oninput = applyFilters;
   applyFilters();
 }
+function refreshWaiting() {
+  const body=$('#waiting-list tbody');
+  if (!body) return;
+  const rows=Array.from(body.rows);
+  const due=row=>Date.parse(row.dataset.due)||Infinity;
+  rows.sort((a,b)=>due(a)-due(b));
+  for(const row of rows){
+    const overdue=due(row)<=Date.now();
+    row.classList.toggle('chase',overdue);
+    if(row.dataset.due) $('td:last-child a',row).textContent=overdue?'Follow up now':'Check for reply';
+    for(const time of row.querySelectorAll('time')){
+      time.textContent=new Date(time.dateTime).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+    }
+    body.append(row);
+  }
+}
+if ($('#waiting-list')) setInterval(()=>{if(filter==='Waiting') refreshWaiting()},60000);
+if(location.hash==='#more' && $('#more')) $('#more').open=true;
+
 function applyFilters() {
+  const waiting=filter==='Waiting';
+  $('#invoice-list').hidden=waiting;
+  $('#waiting-list').hidden=!waiting;
+  if(waiting) refreshWaiting();
   const q = $('#query').value.trim().toLowerCase();
   let total = 0;
-  for (const row of all('.run')) {
+  for (const row of all(waiting?'.waiting-row':'.run')) {
     const matches = filter === 'Open' ? (row.dataset.mine==='1'||row.dataset.status==='Processing')
-      : filter === 'History' ? ['Approved','Superseded','Rejected','Duplicate blocked'].includes(row.dataset.status) : filter === 'Waiting' ? row.dataset.waiting==='yes'
+      : filter === 'History' ? ['Approved','Superseded','Rejected','Duplicate blocked'].includes(row.dataset.status) : filter === 'Waiting' ? true
       : filter === 'All' || filter===row.dataset.bucket;
     row.hidden = !matches || !row.textContent.toLowerCase().includes(q);
     if (!row.hidden) total++;
@@ -73,6 +96,10 @@ function applyFilters() {
     const cleared=filter==='Open' && !q;
     $('#empty h3').textContent=cleared?'No open invoices':'No matching invoices';
     $('#empty p').textContent=cleared?'Check outstanding supplier replies or view all invoices.':'Change your search or status filter.';
+  }
+  if(waiting && !total && !q){
+    $('#empty h3').textContent='Nothing to chase';
+    $('#empty p').textContent='Requests and pending assignments will appear here.';
   }
   $('#erp').hidden=filter!=='Ready for ERP';
   $('#count').textContent = total;

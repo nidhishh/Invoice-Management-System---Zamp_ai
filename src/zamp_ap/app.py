@@ -219,6 +219,11 @@ def view(request:Request,rid:str=''):
             item['summary']=cash(item['excess'])+' overcharge including GST'
             if item['waiting']: item['summary']+=' · Awaiting '+item['owner']
         if job.get('competition'): item['summary']+=' · Claims exceed available balance'
+    at=datetime.now(timezone.utc)
+    for job in runs:
+        item=work[job['id']]
+        if item['waiting']:
+            item['wait']=worker.waiting_item(job,item['owner'],at)
     owned={a['id'] for a in runs if work[a['id']]['mine']}
     runs.sort(key=lambda a:(a['id'] not in owned,work[a['id']]['bucket']!='Ready'))
     next_run=next((item for item in runs if item!=r and item['id'] in owned),None)
