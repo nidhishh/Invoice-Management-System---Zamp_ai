@@ -1,9 +1,12 @@
+# Case study deployment. Keep paid model calls disabled until the live test.
 services:
   - type: web
     name: zamp-ap
     runtime: docker
+    branch: demo-render-v1
+    plan: free
+    autoDeployTrigger: off
     healthCheckPath: /healthz
-    numInstances: 1
     envVars:
       - key: DATABASE_URL
         fromDatabase:
@@ -15,17 +18,19 @@ services:
         value: "1"
       - key: AP_ACCESS_TOKEN
         generateValue: true
+      - key: AP_MANAGER_TOKEN
+        generateValue: true
       - key: AP_REQUIRE_HUMAN_APPROVAL
         value: "1"
       - key: AP_APPROVAL_LIMIT_INR
         sync: false
-      - key: AP_MANAGER_TOKEN
-        sync: false
-      - key: GEMINI_API_KEY
-        sync: false
+      - key: OCR_ONLY
+        value: "1"
+      - key: OMP_THREAD_LIMIT
+        value: "1"
 databases:
   - name: zamp-postgres
+    plan: free
     databaseName: zamp
     user: zamp
     ipAllowList: []
-
