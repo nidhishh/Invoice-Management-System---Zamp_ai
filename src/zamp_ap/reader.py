@@ -233,7 +233,7 @@ def independent(raw,deadline=None,*,retry_pages=None):
                     options=['--psm','6']
                 width,height=Image.open(io.BytesIO(clean)).size
                 out=subprocess.run([tess,'stdin','stdout',*options,'tsv'],input=clean,capture_output=True,timeout=min(35,max(.01,deadline-time.monotonic())) if deadline else 35,check=True)
-                for w in csv.DictReader(io.StringIO(out.stdout.decode(errors='replace')),delimiter='\t'):
+                for w in csv.DictReader(io.StringIO(out.stdout.decode(errors='replace')),delimiter='\t',quoting=csv.QUOTE_NONE):
                     if w['text'].strip():
                         x,y,a,b=[int(w[t]) for t in ('left','top','width','height')]
                         words.append((w['text'],[x/width,y/height,(x+a)/width,(y+b)/height]))
@@ -272,7 +272,7 @@ def parse_ocr(rows):
             key='identity' if m[1].lower() in ('supplier','seller','vendor') else 'buyer'
             tax_ids[key].add(m[2])
             tax_rows[key]=(m[2],page,text)
-        m=re.search(r'\b(?:invoice\s+date|issued(?:\s+on)?|date\s+of\s+issue)\s*[:-]?\s*(\d{4}-\d\d-\d\d|\d{1,2}/\d{1,2}/\d{4}|\d{1,2}\s+[A-Za-z]+\s+\d{4})\b',text,re.I)
+        m=re.search(r'\b(?:invoice\s+date|issued(?:\s+on)?|date\s+of\s+issue)\s*[:-]?\s*(\d{4}-\d\d-\d\d|\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{1,2}\s+[A-Za-z]+\s+\d{4})\b',text,re.I)
         if m and 'date' not in head: head['date']=(m[1],page,text)
     # Locate supplier name (first prominent legal-entity line before invoice body).
     for page,text,_ in rows:
@@ -335,6 +335,17 @@ def parse_ocr(rows):
                 if field_key=='tax' and not re.fullmatch(r'\s*(?:₹|INR|Rs\.?|\$|USD)?\s*-?\d[\d,]*\.\d{2}\s*',nxt,re.I): continue
                 n2=[m.group(1) for m in re.finditer(r'(?:₹|INR|Rs\.?|\$|USD)?\s*(-?\d[\d,]*\.\d{2})(?!\s*%)',nxt,re.I)]
                 if n2: head[field_key]=(n2[-1].replace(',',''),page,nxt)
+    # A seller header followed by a distinct bill-to block. Never assign
+    # unlabeled GSTINs by order alone, or use IDs from shipping sections.
+    first=[text for page,text,_ in rows if page==1]
+    boundaries=[i for i,x in enumerate(first) if re.search(r'\bbill(?:ed)?\s+to\b',x,re.I)]
+    if len(boundaries)==1 and not any(re.search(r'\b(?:ship(?:ped)?\s+to|consignee|dispatch from)\b',x,re.I) for x in first):
+        ids=[(i,m[1]) for i,text in enumerate(first)
+             for m in re.finditer(r'\bGSTIN\s*:\s*([A-Z0-9]{15})\b',text,re.I)]
+        if len(ids)==2 and ids[0][0]<boundaries[0]<ids[1][0] and not any(tax_ids.values()):
+            for key,(i,value) in zip(('identity','buyer'),ids):
+                tax_ids[key].add(value)
+                tax_rows[key]=(value,1,first[i])
     for key,ids in tax_ids.items():
         if len(ids)==1: head.setdefault(key,tax_rows[key])
         elif len(ids)>1: other.append('Conflicting GSTIN references for '+key)
