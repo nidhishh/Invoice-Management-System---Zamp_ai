@@ -53,7 +53,7 @@ def component_claim(text,rows,parse):
 
 def tax_evidence(r,summary=None):
     rows=[row.get('tax_column',row['text']) for row in r.get('ocr_rows',[])
-          if GST.search(row['text']) and not gst_table_header(row['text'])]
+          if GST.search(row.get('tax_column',row['text'])) and not gst_table_header(row['text'])]
     claims=[text for text in r['components'] if GST.search(text)]
     if not rows and not claims: return None
     found={}
@@ -260,7 +260,7 @@ def review(state,r,now,advance=None):
     if all_gross and read('gross') is not None:
         diff=money(read('gross'))-gross_sum
         if abs(diff)<=100: r['round_off_paise']=diff
-        printed=[x['text'] for x in r.get('ocr_rows',[]) if re.search(r'\bround[\s-]*off\b',x['text'],re.I)]
+        printed=[x.get('tax_column',x['text']) for x in r.get('ocr_rows',[]) if re.search(r'\bround[\s-]*off\b',x.get('tax_column',x['text']),re.I)]
         def rounding(text):
             match=re.fullmatch(r'\s*round[\s-]*off\s*:?\s*(?:\u20b9|INR|Rs\.?)?\s*([+-]?)\s*'+AMOUNT+r'\s*',text,re.I)
             if match: return money(match[1]+match[2].replace(',',''))

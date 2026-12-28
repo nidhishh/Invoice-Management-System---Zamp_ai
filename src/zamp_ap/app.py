@@ -317,10 +317,13 @@ def process(sid,rid,attempt):
         stage(1,f'{label} · {len(result[1])} goods rows',pages=count,reader=label)
         fields=reader.verify(result,raw_rows)
         if ai and len(text_pages)<count:
-            from zamp_ap import gstin_ocr
+            from zamp_ap import gstin_ocr, line_crops, summary_crops, tax_strip
             reader.recover_scan(raw,result,fields,set(range(1,count+1))-set(text_pages),deadline)
             if 1 not in text_pages:
                 gstin_ocr.recover(raw,fields,raw_rows,deadline)
+                line_crops.recover(raw,fields,raw_rows,deadline)
+                tax_strip.recover(raw,fields,raw_rows,deadline)
+                summary_crops.recover(raw,fields,ocr_rows,deadline)
         # Account for every page even when only some have selectable text.
         covered={f['page'] for f in fields['evidence'].values() if f['verified']}
         missing=set(range(1,count+1))-covered
