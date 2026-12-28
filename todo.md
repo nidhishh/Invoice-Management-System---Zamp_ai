@@ -4,6 +4,17 @@
 
 **Offline baseline** — All eight invoices were held. No lines were allocated. All three clean invoices were missed. The live Gemini run produced no verified results.
 
+## 0. Automate procurement updates
+
+- [ ] Connect the workbook once in read-only mode. Reuse `sheet_agent.ingest` for both the initial import and later refreshes.
+- [ ] Preview tab and column mappings, ignored tabs and skipped rows with reasons. Save the first snapshot only after AP confirms the mapping.
+- [ ] Detect workbook changes automatically. Reuse the confirmed mapping for ordinary row updates and skip unchanged versions.
+- [ ] If the schema changes unexpectedly, show what changed and require confirmation before replacing the mapping.
+- [ ] Validate each refresh before installing it. On failure, keep the last valid snapshot, show when it last synced and block approvals until the data is current.
+- [ ] Recheck affected open invoices after a successful refresh. Record what changed, preserve previous approvals and avoid duplicate follow-ups.
+
+**Acceptance test** — Hold an invoice for 10 units when only 8 were received. Update the receipt to 10 in the connected workbook. Without another upload, the invoice should move to Ready if all other checks pass. Approval stays with AP.
+
 ## 1. Recover missing evidence
 
 - [ ] Trace invoices 01, 02 and 06 through `app.process`, `reader.verify` and `rules.review`. Record the first field that stops each match.
