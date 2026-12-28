@@ -20,8 +20,40 @@ def parse_gst(text):
     match=re.fullmatch(r'\s*(?:Add\s*:\s*)?(?:Output\b\s*:?\s*)?'+GST.pattern+r'\s*(?:@?\s*\(?\d+(?:\.\d+)?\s*%\)?)?\s*:?\s*(?:INR|Rs\.?|₹)?\s*'+AMOUNT+r'\s*',text,re.I)
     if match: return match[1].upper(),money(match[2].replace(',',''))
 
-def tax_evidence(r):
-    rows=[row.get('tax_column',row['text']) for row in r.get('ocr_rows',[]) if GST.search(row['text'])]
+def gst_table_header(text):
+    # A numeric line is never a header, even if it contains column names.
+    words=set(re.findall(r'[a-z]+',text.lower()))
+    return (not re.search(r'\d',text) and 'taxable' in words and
+            bool(words & {'description','hsn','sac'}) and
+            bool(words & {'qty','quantity','rate'}))
+
+def taxable_gross(q,rate,pct,taxable,basis,taxes,summary):
+    """Return gross only when printed taxable value and each GST column reconcile."""
+    if None in (q,rate,pct,taxable) or q<=0 or rate<=0 or not 0<pct<=100: return
+    if basis not in ('excl','incl') or not isinstance(taxes,dict) or not summary: return
+    if set(taxes)!=set(summary): return
+    net=q*rate
+    if basis=='incl': net/=1+pct/100
+    if money(net)!=money(taxable): return
+    # Split GST is rounded once per component, not once on the combined rate.
+    each=money(taxable*pct/(100*len(taxes)))
+    for value in taxes.values():
+        if not isinstance(value,str) or not re.fullmatch(AMOUNT,value): return
+        if money(value.replace(',',''))!=each: return
+    return taxable+D(each*len(taxes))/100
+
+def component_claim(text,rows,parse):
+    """Accept a model page annotation only with matching independent proof on that page."""
+    suffix=re.search(r'\s*\(page\s+([1-9]\d*)\)\s*$',text,re.I)
+    if not suffix: return parse(text)
+    value=parse(text[:suffix.start()])
+    if value is not None and any(str(row.get('page'))==suffix[1] and
+            parse(row.get('tax_column',row['text']))==value for row in rows):
+        return value
+
+def tax_evidence(r,summary=None):
+    rows=[row.get('tax_column',row['text']) for row in r.get('ocr_rows',[])
+          if GST.search(row['text']) and not gst_table_header(row['text'])]
     claims=[text for text in r['components'] if GST.search(text)]
     if not rows and not claims: return None
     found={}
@@ -29,12 +61,14 @@ def tax_evidence(r):
         pair=parse_gst(text)
         if not pair or pair[0] in found: return False
         found[pair[0]]=pair[1]
-    if len(set(map(parse_gst,claims)))!=len(claims) or any(parse_gst(text) not in found.items() for text in claims): return False
+    claimed=[component_claim(text,r.get('ocr_rows',[]),parse_gst) for text in claims]
+    if len(set(claimed))!=len(claims) or any(pair not in found.items() for pair in claimed): return False
     for row in r.get('ocr_rows',[]):
         total=re.fullmatch(r'\s*(?:total\s+(?:tax|gst)|tax\s+total|gst\s+total|tax|gst)\s*(?:\(?\d+(?:\.\d+)?%\)?)?\s*:?\s*(?:INR|Rs\.?|₹)?\s*'+AMOUNT+r'\s*',row['text'],re.I)
         if total and money(total[1].replace(',',''))!=sum(found.values()): return False
     if set(found)!={'IGST'} and not (set(found) in ({'CGST','SGST'},{'CGST','UTGST'}) and len(set(found.values()))==1):
         return False
+    if summary is not None: summary.update(found)
     r['validated_components'].extend(claims)
     return sum(found.values())
 
@@ -92,10 +126,24 @@ def review(state,r,now,advance=None):
     if r.get('single_reader'):
         check('Dual-reader check',False,'Only one reader supplied the evidence. Enable Gemini for a second reading and verify the printed values.')
     r['validated_components']=[]
-    gst=tax_evidence(r)
+    summary={}
+    gst=tax_evidence(r,summary)
+    taxable={}
+    for i in range(1,r['count']+1):
+        item=e[f'{i}.gross']
+        if item.get('amount_kind')!='taxable': continue
+        basis=read(f'{i}.basis') if e[f'{i}.basis']['value'] else 'excl'
+        values=[read(f'{i}.{k}') for k in ('qty','rate','percent','gross')]
+        gross=taxable_gross(*values,basis,item.get('line_taxes'),summary)
+        taxable[i]=(basis,gross)
+        check(f'Line {i} · Taxable value and GST',gross is not None,
+              f'Taxable {values[-1]} + printed GST = {gross} ({basis} rate)' if gross is not None else
+              'Check taxable value, quantity, rate, GST columns and summary against the invoice')
     derived=gst is not None and gst is not False and not e['tax']['value']
     for k,f in e.items():
         if k=='tax' and derived: continue
+        if k.endswith('.basis') and not f['value'] and taxable.get(int(k.split('.')[0]),(None,None))[1] is not None:
+            continue
         if read(k) is None and not (k.endswith(('.po','.receipt')) and not f['value']):
             check('Reading · '+k,None,f"Verify {f['value'] or 'missing value'} against the PDF")
     # Accept ISO dates as well as common printed formats (e.g., "Aug 31, 2013").
@@ -157,6 +205,9 @@ def review(state,r,now,advance=None):
         def get(k): return read(f'{i}.{k}')
         label=f"Line {i} · "
         q,rate,pct,total,basis=[get(k) for k in ['qty','rate','percent','gross','basis']]
+        if i in taxable:
+            basis,total=taxable[i]
+            comparison[i-1]['basis']=basis if total is not None else comparison[i-1]['basis']
         if total is None: all_gross=False
         else: gross_sum+=money(total)
         net=None
@@ -168,7 +219,10 @@ def review(state,r,now,advance=None):
             net=money(q*rate/(factor if basis=='incl' else 1))
             net_sum+=net
             ext=money(q*rate*(factor if basis=='excl' else 1))
-            check(label+'Extension',None if total is None else ext==money(total),f"{q} × {rate} ({basis} {pct}%) → {cash(ext)} · printed {total}")
+            if i in taxable and total is not None:
+                # Taxable extension and each tax component were checked separately above.
+                ext=net+sum(money(t.replace(',','')) for t in e[f'{i}.gross']['line_taxes'].values())
+            check(label+'Extension',None if total is None else ext==money(total),f"{q} × {rate} ({basis} {pct}%) → {cash(ext)} · {'derived' if i in taxable else 'printed'} {total}")
         candidates=matches[i]
         if len(candidates)!=1:
             check(label+'Order and receipt',False,'Multiple candidates – '+', '.join(p['po_id']+'/'+h['receipt_id'] for p,h in candidates) if candidates else f"No supported link for {get('code')} {get('unit')} / {get('po')} / {get('receipt')}. Verify references and units.")
@@ -214,7 +268,7 @@ def review(state,r,now,advance=None):
             valid=len(printed)==1 and rounding(printed[0])==diff and abs(diff)<=100
             check('Printed rounding',valid,'Check printed adjustment against '+cash(diff))
             claims=[x for x in r['components'] if re.search(r'\bround[\s-]*off\b',x,re.I)]
-            if valid and len(claims)==1 and rounding(claims[0])==diff:
+            if valid and len(claims)==1 and component_claim(claims[0],r['ocr_rows'],rounding)==diff:
                 r['validated_components'].extend(claims)
     for name,amount,valid in [('net',net_sum,all_net),('gross',gross_sum,all_gross),('tax',gross_sum-net_sum,all_gross and all_net)]:
         v=read(name)
