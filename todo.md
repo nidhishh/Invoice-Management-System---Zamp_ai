@@ -1,10 +1,30 @@
-# AP automation
+﻿# AP automation
 
 **Goal** — AP reviews clean invoices for approval and handles only the problems the app cannot resolve. The model never approves, posts, pays or edits procurement records.
 
 **Offline baseline** — All eight invoices were held. No lines were allocated. All three clean invoices were missed. The live Gemini run produced no verified results.
 
-## 0. Automate procurement updates
+## 1. Recover extraction and independently verify evidence
+
+- [ ] Trace invoices 01, 02 and 06 through `app.process`, `reader.verify` and `rules.review`. Record the first field that stops each match.
+- [ ] Retry uncertain fields using deskewed scans, targeted crops or embedded PDF text. Cap retries and preserve the original page and conflicting readings.
+- [ ] Keep the independent verification requirement. A timeout should trigger an internal retry, never a vendor request.
+
+## 2. Match open orders, receipts, GST and advances
+
+- [ ] Reuse the confirmed workbook from `sheet_agent`. Search by verified vendor, buyer, item and unit. Check remaining quantities after prior claims.
+- [ ] Infer a missing PO only if one eligible match remains. Preserve ambiguity and flag short deliveries separately.
+- [ ] Compare prices on the same GST basis. Check split tax, round-off and advances before displaying the balance.
+- [ ] Test a duplicate, competing claims and a suspended vendor. Block approval and automatic vendor contact for each.
+
+## 3. Investigate exceptions and route unresolved problems
+
+- [ ] Reuse drafts and follow-ups. Combine issues into one editable message per recipient. Respect the automatic sending switch.
+- [ ] Allow automatic vendor requests only for missing or unreadable invoice fields, ambiguous PO references or price mismatches. Require a verified vendor and block suspicious text.
+- [ ] Send only to `DEMO_VENDOR_EMAIL` through the provider’s HTTPS API. Prevent repeat sends for the same invoice and problem, including after retries.
+- [ ] Route shortages to receiving and suspended vendors to procurement. Show who was asked, when, delivery status and the next action in Waiting.
+
+## 4. Refresh procurement, handle replies and recheck
 
 - [ ] Connect the workbook once in read-only mode. Reuse `sheet_agent.ingest` for both the initial import and later refreshes.
 - [ ] Preview tab and column mappings, ignored tabs and skipped rows with reasons. Save the first snapshot only after AP confirms the mapping.
@@ -15,33 +35,24 @@
 
 **Acceptance test** — Hold an invoice for 10 units when only 8 were received. Update the receipt to 10 in the connected workbook. Without another upload, the invoice should move to Ready if all other checks pass. Approval stays with AP.
 
-## 1. Recover missing evidence
-
-- [ ] Trace invoices 01, 02 and 06 through `app.process`, `reader.verify` and `rules.review`. Record the first field that stops each match.
-- [ ] Retry uncertain fields using deskewed scans, targeted crops or embedded PDF text. Cap retries and preserve the original page and conflicting readings.
-- [ ] Keep the independent verification requirement. A timeout should trigger an internal retry, never a vendor request.
-
-## 2. Match against open orders and receipts
-
-- [ ] Reuse the confirmed workbook from `sheet_agent`. Search by verified vendor, buyer, item and unit. Check remaining quantities after prior claims.
-- [ ] Infer a missing PO only if one eligible match remains. Preserve ambiguity and flag short deliveries separately.
-- [ ] Compare prices on the same GST basis. Check split tax, round-off and advances before displaying the balance.
-- [ ] Test a duplicate, competing claims and a suspended vendor. Block approval and automatic vendor contact for each.
-
-## 3. Route unresolved problems
-
-- [ ] Reuse drafts and follow-ups. Combine issues into one editable message per recipient. Respect the automatic sending switch.
-- [ ] Allow automatic vendor requests only for missing or unreadable invoice fields, ambiguous PO references or price mismatches. Require a verified vendor and block suspicious text.
-- [ ] Send only to `DEMO_VENDOR_EMAIL` through the provider’s HTTPS API. Prevent repeat sends for the same invoice and problem, including after retries.
-- [ ] Route shortages to receiving and suspended vendors to procurement. Show who was asked, when, delivery status and the next action in Waiting.
-
-## 4. Resume after a reply
 
 - [ ] Record the reply or link the corrected invoice to the original. Keep both in one timeline.
 - [ ] Rerun all checks against current balances. Show what changed and what remains open. Prevent double allocation and repeated advance deductions.
 - [ ] Let AP approve only after all required checks pass. Keep the human approval gate enabled.
 
-## 5. Verify the eight cases
+## 5. Fix the invoice review workflow after extraction and matching pass
+
+- [ ] Replace generic verdicts such as "Verify reading" with the actual failed check, missing evidence, responsible owner and next action. Distinguish missing procurement data, uncertain extraction and genuine mismatches.
+- [ ] Automatically run bounded investigation and evidence recovery before asking AP to intervene. Keep manual retry and transcription correction as fallback controls, not the default workflow.
+- [ ] Show the extracted invoice amount and original currency separately from verified totals and payable balance. Never imply an unverified amount is approved or convert currency silently.
+- [ ] Present one clear primary action appropriate to the current state; show who must respond, what proof is required and whether a request is drafted, sent or waiting. Respect existing sending safeguards.
+- [ ] Make the timeline report actual findings and actions, not generic claims of completed checks. Keep evidence, processing stages and detailed checks accessible through progressive disclosure.
+- [ ] Refine the review layout: restrained header, consistent typography, clear financial hierarchy and sticky PDF evidence. Preserve rejection, approval safeguards and audit history.
+- [ ] Reuse existing checks and investigation functions; do not invent evidence or hide unresolved blockers. Clearly distinguish offline/OCR-only results from live AI results.
+
+**Acceptance test** — Reproduce the Skyline invoice review screenshot scenario without hardcoding its values. Show the actual extracted amount if available, its verification status, the specific supplier/procurement blocker and the appropriate next action. Test clean, price mismatch, receipt shortage and unreadable invoices too. AP must not manually trigger routine investigation. No invoice may become approvable merely because the UI changed.
+
+## 6. Evaluate, deploy and demonstrate
 
 These are acceptance targets for AP-Test-Dataset. Keep expected answers out of the production logic.
 
@@ -60,4 +71,5 @@ These are acceptance targets for AP-Test-Dataset. Keep expected answers out of t
 - [ ] Report wrong clears first. Target zero wrong clears, 3/3 clean invoices ready and 5/5 holds with the correct reason. Record manual interventions and failures separately.
 - [ ] Demonstrate invoice 03 from initial hold through one request, corrected invoice, re-check and human approval.
 
-After each step, run the full test suite, commit separately, report what remains unverified and wait for approval.
+- [ ] Verify deployment and demo with human approval enabled.
+
