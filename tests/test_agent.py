@@ -69,8 +69,8 @@ class Cases(unittest.TestCase):
 
     def test_supplier_response(self):
         page=self.flow.upload(44)
-        self.assertIn('2,360.00 gross overcharge',page.text)
-        self.assertIn('2,000.00 pre-tax variance',page.text)
+        self.assertIn('2,360.00 too much',page.text)
+        self.assertIn('2,000.00 extra before GST',page.text)
         self.assertEqual(page.text.count('id="vendor-draft"'),1)
         for action,data,expected in [('draft',dict(to='Supplier',message='Please correct'),'Draft saved'),
                                      ('dispatch',dict(to='Supplier',confirmed='yes',message='Please correct'),'Waiting for Supplier'),
@@ -90,7 +90,7 @@ class Cases(unittest.TestCase):
 
     def test_model_selection_no_payment_tools(self):
         self.upload(25)
-        with patch('zamp_ap.agent.choose',side_effect=['search_pos','resolve_vendor']):
+        with patch('zamp_ap.agent.choose',side_effect=['search_pos','resolve_vendor','stop']):
             case=agent.investigate(self.r,'snapshot',[],b'',('Review','AP','Verify order'),True)
         self.assertEqual(case['steps'][0]['tool'],'search_pos')
         self.assertLessEqual(len(case['steps']),6)
@@ -100,3 +100,37 @@ class Cases(unittest.TestCase):
         self.assertEqual(len(failed['steps']),1)
         self.assertNotIn('proposal',failed)
         self.assertEqual(failed['state'],'needs human')
+
+    def test_results_control_tool_paths(self):
+        def decide(options,signals,deadline):
+            self.assertIn('stop',options)
+            if 'qualified_matches' not in signals: return 'search_pos'
+            if signals['qualified_matches']==1 or signals.get('draft_created'): return 'stop'
+            return 'draft_message'
+        for q,path in [(25,['search_pos']),(10,['search_pos','draft_message'])]:
+            self.sid=app.uid()
+            with patch('zamp_ap.app.session',return_value=self.sid):
+                self.upload(q)
+            with patch('zamp_ap.agent.choose',side_effect=decide) as chooser:
+                case=agent.investigate(self.r,'snapshot',[],b'',('Review','AP','Verify order'),True)
+            self.assertEqual([x['tool'] for x in case['steps']],path)
+            self.assertEqual(chooser.call_count,len(path)+1)
+            self.assertEqual('proposal' in case,q==25)
+            self.assertEqual('draft' in case,q==10)
+
+    def test_price_proof_with_contention(self):
+        self.flow.upload(43)
+        page=self.flow.upload(44)
+        self.assertIn('billed ₹1,200.00',page.text)
+        self.assertIn('Before GST, the supplier billed ₹1,200.00 per unit instead of the agreed ₹1,000.00',page.text)
+        self.assertIn('Review correction request',page.text)
+        self.assertIn('2,360.00 overcharge including GST · Claims exceed available balance',self.flow.c.get('/').text)
+
+    def test_condensed_review(self):
+        for page,action in [(self.flow.upload(44),'Review correction request'),
+                            (self.flow.c.post('/example-link',data=self.flow.form(qty='25')),'Review match with PO-A')]:
+            panel=page.text.split('<section class="card review-choice">')[1].split('<details id="more"')[0]
+            self.assertIn(action,panel)
+            self.assertIn('class="quiet-reject"',panel)
+            self.assertIn('<details id="more" class="review-details"><summary>Details</summary>',page.text)
+            self.assertNotRegex(panel.lower(),r'finding|variance|offline rules|gross')

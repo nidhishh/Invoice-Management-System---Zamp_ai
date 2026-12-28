@@ -213,9 +213,12 @@ def view(request:Request,rid:str=''):
         item['summary']={'Ready':'Matched within policy','Failed':'Reading failed','Processing':'Checking PDF',
                          'Duplicate blocked':'Previously approved','Approved':'Recorded for export',
                          'Superseded':'Replaced by revision','Rejected':'Claim rejected'}.get(job['status'],item['why'].split('. ')[0])
-        if job.get('competition'): item['summary']='Claims exceed available balance'
         if route=='Policy missing': item['summary']='Approval policy or manager credential missing'
         if item['waiting']: item['summary']='Awaiting '+item['owner']
+        if item['excess'] and job['status']=='Needs review':
+            item['summary']=cash(item['excess'])+' overcharge including GST'
+            if item['waiting']: item['summary']+=' · Awaiting '+item['owner']
+        if job.get('competition'): item['summary']+=' · Claims exceed available balance'
     owned={a['id'] for a in runs if work[a['id']]['mine']}
     runs.sort(key=lambda a:(a['id'] not in owned,work[a['id']]['bucket']!='Ready'))
     next_run=next((item for item in runs if item!=r and item['id'] in owned),None)

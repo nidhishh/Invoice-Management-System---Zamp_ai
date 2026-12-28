@@ -54,8 +54,8 @@ def reread(raw,field,deadline):
 
 def choose(names,done,deadline):
     # Model sees an allowlist and categorical outcomes only. No untrusted text.
-    tools=[dict(name=n,description=n.replace('_',' '),parameters={'type':'OBJECT','properties':{}}) for n in names]
-    body={'contents':[{'parts':[{'text':'Choose one remaining AP investigation tool. Completed checks: '+str(done)}]}],
+    tools=[dict(name=n,description=('Finish investigation without further action' if n=='stop' else n.replace('_',' ')),parameters={'type':'OBJECT','properties':{}}) for n in names]
+    body={'contents':[{'parts':[{'text':'Choose the most useful next check from the latest evidence, or stop when sufficient or no useful check remains. Draft only when clarification is needed. Do not exhaust the list by default. Evidence: '+str(done)}]}],
           'tools':[{'functionDeclarations':tools}],
           'toolConfig':{'functionCallingConfig':{'mode':'ANY'}}}
     model=os.getenv('GEMINI_MODEL','gemini-3.5-flash-lite')
@@ -83,16 +83,34 @@ def investigate(r,token,pending,raw,issue,model=False):
     if uncertain: tools.append('reread_region')
     if any(x.get('delta') for x in r['comparison']): tools.append('compare_price')
     try:
-        while tools:
+        while len(steps)<6:
+            options=tools.copy()
+            if case['target'] in ('Receiving','Supplier','Procurement') and 'draft' not in case:
+                options.append('draft_message')
+            if not options and not model: break
             if time.monotonic()>=deadline: raise TimeoutError
-            name=tools[0]
-            if model and len(tools)>1:
-                name=choose(tools,signals,deadline)
+            if model:
+                signals['contact']=case['target']
+                name=choose(options+['stop'],signals.copy(),deadline)
                 case['mode']='Gemini tool selection'
             if time.monotonic()>=deadline: raise TimeoutError
-            tools.remove(name)
+            if not model: name=options[0]
+            if name=='stop': break
+            if name not in options: raise ValueError('Unavailable investigation tool')
+            if name in tools: tools.remove(name)
             args={}
-            if name=='resolve_vendor':
+            if name=='draft_message':
+                msg=f"Regarding invoice {r['evidence']['invoice']['value']}. {case['reason']} "+case.get('variance','')
+                if case['target']=='Supplier' and case.get('variance'):
+                    msg=f"Please correct invoice {r['evidence']['invoice']['value']} or provide the agreed price amendment. Differences from the order: {case['variance']}."
+                if case['target']=='Receiving':
+                    msg=f"Please confirm the goods received and GRN for invoice {r['evidence']['invoice']['value']}. "+' · '.join(
+                        f"{x['code']} / {x['qty']} units / {x['po'] or 'order unknown'}" for x in r['comparison'][:10])
+                case['draft']=msg
+                args={'to':case['target']}
+                found='Draft only. Nothing sent.'
+                signals['draft_created']=True
+            elif name=='resolve_vendor':
                 vendor=next(c for c in r['checks'] if c['name']=='Supplier')
                 found=vendor['detail']
                 signals['supplier_verified']=bool(vendor['ok'])
@@ -124,6 +142,7 @@ def investigate(r,token,pending,raw,issue,model=False):
                 found=' · '.join(f"Line {i}: {cash(x['delta'])} pre-tax, {cash(x['gross_delta'])} including tax"
                     for i,x in enumerate(r['comparison'],1) if x.get('delta'))
                 case['variance']=found
+                signals['variance_paise']=[(x['delta'],x['gross_delta']) for x in r['comparison'] if x.get('delta')][:12]
             elif name=='reread_region':
                 f=dict(r['evidence'][uncertain])
                 if not f.get('box'):
@@ -131,20 +150,17 @@ def investigate(r,token,pending,raw,issue,model=False):
                     if len(rows)==1: f['box']=rows[0]['box']
                 args={'field':uncertain,'page':f['page'],'box':f.get('box')}
                 found=reread(raw,f,deadline)
+                signals['ocr_result']='unavailable' if not found.startswith('OCR suggestion') else (
+                    'matches' if found.split(': ',1)[-1].strip()==f['value'] else 'unconfirmed')
+            if case.get('draft') and (case['target']!=signals.get('contact',case['target']) or name=='compare_price'):
+                case.pop('draft')
+                signals['draft_created']=False
             signals[name]='complete'
             steps.append(dict(tool=name,input=args,found=found))
         if time.monotonic()>=deadline: raise TimeoutError
-        if case['target']!='AP':
-            msg=f"Regarding invoice {r['evidence']['invoice']['value']}. {case['reason']} "+case.get('variance','')
-            if case['target']=='Supplier' and case.get('variance'):
-                msg=f"Please correct invoice {r['evidence']['invoice']['value']} or provide the agreed price amendment. Differences from the order: {case['variance']}."
-            if case['target']=='Receiving':
-                msg=f"Please confirm the goods received and GRN for invoice {r['evidence']['invoice']['value']}. "+' · '.join(
-                    f"{x['code']} / {x['qty']} units / {x['po'] or 'order unknown'}" for x in r['comparison'][:10])
-            case['draft']=msg
-            steps.append(dict(tool='draft_message',input={'to':case['target']},found='Draft only. Nothing sent.'))
     except Exception:
         case.pop('proposal',None)
+        case.pop('draft',None)
         case.update(state='needs human',reason='Investigation incomplete. Review evidence or try again.',
                     mode='Model investigation incomplete' if model else 'Offline checks incomplete')
     return case

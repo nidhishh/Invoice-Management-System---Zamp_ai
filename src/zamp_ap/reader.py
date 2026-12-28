@@ -84,6 +84,13 @@ def local(doc):
     tess_available=bool(find_tesseract())
     for i,page in enumerate(doc.pages,1):
         cells=[s.strip() for s in (page.extract_text() or '').splitlines() if s.strip()]
+        # Some pypdf versions join adjacent printed cells into a single line.
+        if 'Amounts in INR' not in cells and any('Amounts in INR' in c for c in cells):
+            fragments=[]
+            page.extract_text(visitor_text=lambda text,*_: fragments.extend(
+                part.strip() for part in text.splitlines() if part.strip()))
+            if 'Amounts in INR' in fragments and 'PAYMENT TERMS' in fragments:
+                cells=fragments
         if not cells:
             # Avoid telling the user to install Tesseract when it is already installed.
             if tess_available: other.append(f'Page {i} is image-only. Independent extraction required.')
@@ -346,7 +353,15 @@ def ocr_lines(rows):
         # Compute union rectangle across all word boxes on the same visual row.
         union=[round(min(b[0] for b in boxes),4),round(min(b[1] for b in boxes),4),
                round(max(b[2] for b in boxes),4),round(max(b[3] for b in boxes),4)] if boxes else None
-        out.append(dict(page=page,text=text,box=union))
+        row=dict(page=page,text=text,box=union)
+        # A tax summary can share its baseline with a different column.
+        for j,(word,box) in enumerate(cells):
+            if j and re.fullmatch(r'(?:Add:|Output|[CSI]GST|UTGST)',word,re.I) and box[0]-cells[j-1][1][2]>.12:
+                left=' '.join(t for t,_ in cells[:j])
+                if not re.search(r'\b(?:[CSI]GST|UTGST|tax|discount|freight|advance)\b|\d',left,re.I):
+                    row['tax_column']=' '.join(t for t,_ in cells[j:])
+                break
+        out.append(row)
     return out
 
 def mid(b,i=0): return (b[i]+b[i+2])/2
@@ -458,7 +473,8 @@ def verify(result,rows):
                     matches.append(((exact,len(overlap)),box))
             best=max((score for score,_ in matches),default=(-1,-1))
             hits=[b for score,b in matches if score==best]
-            box=hits[0] if len(hits)==1 else None
+            repeated_id=(k=='invoice' and best[0]==1 and refs=={re.sub(r'[\W_]','',v).casefold()})
+            box=hits[0] if len(hits)==1 or (hits and repeated_id) else None
             evidence[prefix+k]=dict(value=v,page=page,quote=quote,box=box,verified=bool(box))
     if not rows: other.append("No independent text available. Check the scan and OCR installation.")
     return dict(evidence=evidence,components=other,count=len(lines))

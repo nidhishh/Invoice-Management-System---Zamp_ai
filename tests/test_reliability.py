@@ -118,3 +118,24 @@ class Reliability(unittest.TestCase):
         r['ocr_rows'][-1]['text']='Round off: +1.00'
         rules.refresh(s)
         self.assertEqual(r['status'],'Ready')
+
+    def test_gst_prefixes(self):
+        for text,expected in [('CGST 9%: Rs. 3,600.00',('CGST',360000)),
+                              ('Add: SGST (9%) Rs.3600',('SGST',360000)),
+                              ('Output IGST Rs. 7200',('IGST',720000)),
+                              ('Add: Output UTGST 9%: Rs. 3600',('UTGST',360000)),
+                              ('Output IGST Rs. -7200',None)]:
+            self.assertEqual(rules.parse_gst(text),expected)
+        s,r=fixture()
+        r['components']=['Add: CGST 9% Rs. 3600','Output SGST 9% Rs. 3600']
+        r['ocr_rows']=[dict(text=t,page=1) for t in r['components']]
+        rules.refresh(s)
+        self.assertEqual(r['status'],'Ready')
+
+    def test_repeated_id_and_separate_tax_column(self):
+        rows=[(1,'Invoice no: INV-33',[])]*2
+        result=reader.verify(({'invoice':('INV-33',1,'Invoice no: INV-33')},[],[]),rows)
+        self.assertTrue(result['evidence']['invoice']['verified'])
+        cells=[('Notes',[0,0,.2,.1]),('IGST',[.6,0,.7,.1]),('7200',[.8,0,.9,.1])]
+        rows=reader.ocr_lines([(1,'Notes IGST 7200',cells)])
+        self.assertEqual(rules.tax_evidence(dict(ocr_rows=rows,components=[],validated_components=[])),720000)

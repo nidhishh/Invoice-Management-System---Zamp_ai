@@ -85,7 +85,7 @@ def issue(r):
     if any(k.startswith(('Reading','Dual-reader')) for k in bad): return ('Verify reading','AP','The readers could not verify every field. Check the highlighted source before correcting a transcription.')
     if any(k.endswith('Net price') for k in bad):
         row=next(x for i,x in enumerate(r['comparison'],1) if any(k.startswith(f'Line {i} ') and k.endswith('Net price') for k in bad))
-        return ('Verify rate','Supplier',f"Billed net rate {row.get('net_rate','unknown')} differs from the agreed {row.get('po_rate','unknown')} per unit. Ask the supplier to correct the invoice or provide supporting terms.")
+        return ('Verify rate','Supplier',f"Billed {cash(money(row['net_rate']))} vs agreed {cash(money(row['po_rate']))} per unit before GST. Ask the supplier for a correction or supporting terms.")
     if any(k.endswith('Order and receipt') or k.startswith('Receipt ') for k in bad):
         if r.get('records',{}).get('orders'):
             return ('Ask receiving','Receiving','The receipt does not uniquely support the billed quantity. Ask the warehouse to confirm the count and GRN.')

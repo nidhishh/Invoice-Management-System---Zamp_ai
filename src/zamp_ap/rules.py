@@ -17,11 +17,11 @@ GST=re.compile(r'\b(CGST|SGST|UTGST|IGST)\b',re.I)
 AMOUNT=r'((?:\d+|\d{1,3}(?:,\d{2,3})*,\d{3})(?:\.\d{1,2})?)'
 
 def parse_gst(text):
-    match=re.fullmatch(r'\s*'+GST.pattern+r'\s*(?:@?\s*\(?\d+(?:\.\d+)?\s*%\)?)?\s*:?\s*(?:INR|₹)?\s*'+AMOUNT+r'\s*',text,re.I)
+    match=re.fullmatch(r'\s*(?:Add\s*:\s*)?(?:Output\b\s*:?\s*)?'+GST.pattern+r'\s*(?:@?\s*\(?\d+(?:\.\d+)?\s*%\)?)?\s*:?\s*(?:INR|Rs\.?|₹)?\s*'+AMOUNT+r'\s*',text,re.I)
     if match: return match[1].upper(),money(match[2].replace(',',''))
 
 def tax_evidence(r):
-    rows=[row['text'] for row in r.get('ocr_rows',[]) if GST.search(row['text'])]
+    rows=[row.get('tax_column',row['text']) for row in r.get('ocr_rows',[]) if GST.search(row['text'])]
     claims=[text for text in r['components'] if GST.search(text)]
     if not rows and not claims: return None
     found={}
@@ -31,7 +31,7 @@ def tax_evidence(r):
         found[pair[0]]=pair[1]
     if len(set(map(parse_gst,claims)))!=len(claims) or any(parse_gst(text) not in found.items() for text in claims): return False
     for row in r.get('ocr_rows',[]):
-        total=re.fullmatch(r'\s*(?:total\s+(?:tax|gst)|tax\s+total|gst\s+total|tax|gst)\s*(?:\(?\d+(?:\.\d+)?%\)?)?\s*:?\s*(?:INR|₹)?\s*'+AMOUNT+r'\s*',row['text'],re.I)
+        total=re.fullmatch(r'\s*(?:total\s+(?:tax|gst)|tax\s+total|gst\s+total|tax|gst)\s*(?:\(?\d+(?:\.\d+)?%\)?)?\s*:?\s*(?:INR|Rs\.?|₹)?\s*'+AMOUNT+r'\s*',row['text'],re.I)
         if total and money(total[1].replace(',',''))!=sum(found.values()): return False
     if set(found)!={'IGST'} and not (set(found) in ({'CGST','SGST'},{'CGST','UTGST'}) and len(set(found.values()))==1):
         return False

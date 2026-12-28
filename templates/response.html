@@ -13,31 +13,28 @@
 <p>{{r.followup.channel}} &middot; Next check {{r.followup.next_check[:16]|replace('T',' ')}} UTC</p><p>{{r.followup.message}}</p>
 {% if not r.requested and actor=='AP executive' %}<form action="/claims/{{r.id}}/responded" method="post" class="stack">{{hidden(r)}}<input name="reason" required placeholder="What did they confirm?"><button class="secondary">Record response</button></form><form action="/claims/{{r.id}}/resume" method="post">{{hidden(r)}}<button class="secondary">Resume review</button></form>{% endif %}</section>
 {% elif task.bucket=='Exceptions' and r.status in ('Needs review','Ready') %}
-<section class="card pad stack response"><h2>{{task.action}}</h2><p>{{task.why}}</p>
+<section class="card pad stack response">
 {% set case=task.get('case',{}) %}
 {% if r.status=='Needs review' %}
-{% if case %}<small>{{case.mode}} · {{case.state}}</small>
+{% if case %}<small>{{"Local checks" if case.mode=="Offline rules" else case.mode}} · {{case.state}}</small>
 {% for step in case.steps if step.tool=='search_pos' %}<b>{{step.found}}</b>{% endfor %}
 {% if case.variance and not task.excess %}<p>{{case.variance}}</p>{% endif %}
 <details><summary>Investigation evidence ({{case.steps|length}})</summary>
 {% for step in case.steps %}<div class="pad"><b>{{step.tool|replace('_',' ')}}</b>{% for key,value in step.input.items() %} · {{key}} {{value}}{% endfor %}<p>{{step.found}}</p></div>{% endfor %}</details>{% endif %}
 {% if actor=='AP executive' %}
-{% if case.proposal %}<form method="post" class="stack" action="/claims/{{r.id}}/accept-link">{{hidden(r)}}<input required name="reason" placeholder="Evidence supporting this link"><button class="primary">Confirm {{case.proposal.po}} / {{case.proposal.receipt}} and recheck</button><small>This does not approve the invoice.</small></form>{% endif %}
 <form method="post" action="/claims/{{r.id}}/investigate">{{hidden(r)}}<button class="link">Investigate again</button></form>
 {% endif %}{% endif %}
-{% if r.status=='Ready' and r.competition and can_approve %}
-<button class="primary" data-open="approve">Approve with contention acknowledgement</button>
-{% elif r.status=='Needs review' and not case.proposal and actor=='AP executive' %}
+{% if r.status=='Needs review' and not case.proposal and actor=='AP executive' %}
 {% if task.target=='AP' %}<button type="button" class="secondary" onclick="document.querySelector('#evidence').open=true;document.querySelector('[data-tab=&quot;2&quot;]').click();document.querySelector('[name=field]')?.scrollIntoView()">Correct transcription</button>{% endif %}
 {% if r.followup and r.followup.state=='responded' %}<p>Responded · {{r.followup.response}}</p><form method="post" action="/claims/{{r.id}}/resume">{{hidden(r)}}<button class="secondary">Resolve follow-up</button></form>{% endif %}
-<details><summary>{{'Vendor clarification' if task.target=='Supplier' else 'Request clarification'}}</summary>
+<details id="clarification"><summary>{{'Vendor clarification' if task.target=='Supplier' else 'Request clarification'}}</summary>
 <form class="stack" action="/claims/{{r.id}}/dispatch" method="post">{{hidden(r)}}
 {% set dest=r.followup.to if r.followup else task.target %}
 <div class="actions"><label>Ask <select name="to">{% for target in ['Supplier','Receiving','Procurement'] %}<option {{'selected' if target==dest}}>{{target}}</option>{% endfor %}</select></label>
 {% if r.followup and r.followup.state=='draft' %}<small>Draft saved</small>{% endif %}</div>
 <textarea id="vendor-draft" name="message" required rows="3">{{r.followup.message if r.followup else case.draft or draft or ('Please check ' ~ title ~ '. ' ~ task.why)}}</textarea>
 {% if r.demo and not central %}<small>Simulated dispatch to the demo outbox</small>{% else %}<label><input type="checkbox" name="confirmed" required> I sent this request externally</label>{% endif %}
-<div class="actions"><button class="primary">{{('Ping Warehouse for GRN' if dest=='Receiving' else 'Send Vendor Dispute' if dest=='Supplier' else 'Send request') if r.demo and not central else 'Mark as sent'}}</button>
+<div class="actions"><button class="secondary">{{('Ping Warehouse for GRN' if dest=='Receiving' else 'Send Vendor Dispute' if dest=='Supplier' else 'Send request') if r.demo and not central else 'Mark as sent'}}</button>
 <button class="secondary" formnovalidate formaction="/claims/{{r.id}}/draft">Save draft</button><button type="button" class="secondary" id="copy-draft">Copy draft</button></div></form></details>
 {% endif %}</section>
 {% endif %}
