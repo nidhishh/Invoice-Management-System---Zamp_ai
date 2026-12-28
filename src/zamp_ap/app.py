@@ -316,6 +316,8 @@ def process(sid,rid,attempt):
             single_reader=True
         stage(1,f'{label} · {len(result[1])} goods rows',pages=count,reader=label)
         fields=reader.verify(result,raw_rows)
+        if ai and len(text_pages)<count:
+            reader.recover_scan(raw,result,fields,set(range(1,count+1))-set(text_pages),deadline)
         # Account for every page even when only some have selectable text.
         covered={f['page'] for f in fields['evidence'].values() if f['verified']}
         missing=set(range(1,count+1))-covered

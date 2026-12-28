@@ -79,7 +79,47 @@ labels={'supplier id':'identity','buyer id':'buyer','invoice no':'invoice','docu
 totals={'subtotal':'net','taxable value':'net','tax (18%)':'tax','igst (18%)':'tax',
         'invoice total':'gross','total due':'gross'}
 
+def digital_table(doc):
+    """Parse complete, labelled GST tables from PDF text independently of word boxes."""
+    head,lines,other={},[],[]
+    labels={'supplier gstin':'identity','buyer gstin':'buyer','invoice no':'invoice',
+            'invoice date':'date','currency':'currency'}
+    for page,p in enumerate(doc.pages,1):
+        rows=[' '.join(x.split()) for x in (p.extract_text() or '').splitlines() if x.strip()]
+        header=next((i for i,x in enumerate(rows) if re.fullmatch(
+            r'HSN(?:/SAC)? Description PO GRN UOM Qty Rate Basis GST\s*% Gross',x,re.I)),None)
+        if header is None: return
+        def remember(k,value,text):
+            if k in head and head[k][0]!=value: other.append('Conflicting '+k+' on page '+str(page))
+            else: head.setdefault(k,(value,page,text))
+        for i,text in enumerate(rows[:header]):
+            key,sep,value=text.partition(':')
+            if sep and key.casefold() in labels: remember(labels[key.casefold()],value.strip(),text)
+            if re.search(r'\b(?:Ltd|Limited|LLP)\.?$',text,re.I) and not any(
+                    x.casefold().startswith(('supplier gstin','buyer')) for x in rows[:i]):
+                remember('supplier',text,text)
+        goods=True
+        for text in rows[header+1:]:
+            if re.match(r'^(?:Continued on page|Taxable Value\b|Subtotal\b)',text,re.I): goods=False
+            if goods:
+                parts=text.rsplit(' ',8)
+                if len(parts)!=9 or ' ' not in parts[0]:
+                    other.append('Incomplete goods row on page '+str(page))
+                    continue
+                values=parts[0].split(' ',1)+parts[1:]
+                lines.append({k:(v,page,text) for k,v in zip(
+                    'code description po receipt unit qty rate basis percent gross'.split(),values)})
+                continue
+            total=re.fullmatch(r'(Taxable Value|Subtotal|Invoice Total|Total Tax)\s+([\d,.]+)',text,re.I)
+            if total:
+                remember({'invoice total':'gross','total tax':'tax'}.get(total[1].lower(),'net'),total[2],text)
+            elif re.search(r'\b(?:[CSI]GST|UTGST|round[\s-]*off|advance|discount|freight|surcharge|fee|handling|adjustment)\b',text,re.I):
+                other.append(text)
+    if lines: return head,lines,other
+
 def local(doc):
+    structured=digital_table(doc)
+    if structured: return structured
     head,lines,other={},[],[]
     tess_available=bool(find_tesseract())
     for i,page in enumerate(doc.pages,1):
@@ -166,7 +206,7 @@ def preprocess_scan(img_bytes):
     img.save(buf,format='PNG')
     return buf.getvalue(),best_angle
 
-def independent(raw,deadline=None):
+def independent(raw,deadline=None,*,retry_pages=None):
     import time
     import csv
     from PIL import Image
@@ -177,14 +217,22 @@ def independent(raw,deadline=None):
             if deadline and time.monotonic()>=deadline: raise TimeoutError('OCR deadline')
             words=[(w['text'],[w['x0']/p.width,w['top']/p.height,w['x1']/p.width,w['bottom']/p.height])
                    for w in p.extract_words()]
+            if retry_pages is not None and i not in retry_pages: continue
             used_ocr=False
             # Run deskewed Tesseract TSV OCR only when the page has no embedded text layer.
             if not words and tess:
                 used_ocr=True
-                img=render(raw,i-1,2.8)
+                img=render(raw,i-1,3.6 if retry_pages else 2.8)
                 clean,_angle=preprocess_scan(img)
+                options=[]
+                if retry_pages:
+                    from PIL import ImageFilter
+                    buf=io.BytesIO()
+                    Image.open(io.BytesIO(clean)).filter(ImageFilter.MedianFilter(3)).save(buf,format='PNG')
+                    clean=buf.getvalue()
+                    options=['--psm','6']
                 width,height=Image.open(io.BytesIO(clean)).size
-                out=subprocess.run([tess,'stdin','stdout','tsv'],input=clean,capture_output=True,timeout=min(35,max(.01,deadline-time.monotonic())) if deadline else 35,check=True)
+                out=subprocess.run([tess,'stdin','stdout',*options,'tsv'],input=clean,capture_output=True,timeout=min(35,max(.01,deadline-time.monotonic())) if deadline else 35,check=True)
                 for w in csv.DictReader(io.StringIO(out.stdout.decode(errors='replace')),delimiter='\t'):
                     if w['text'].strip():
                         x,y,a,b=[int(w[t]) for t in ('left','top','width','height')]
@@ -205,11 +253,11 @@ def _normalize_date(raw_date):
     """Parse common printed invoice dates into ISO YYYY-MM-DD when unambiguous."""
     from datetime import datetime as dt
     s=re.sub(r'\s+',' ',raw_date.strip().strip('|').strip())
-    slash=re.fullmatch(r'(\d{1,2})/(\d{1,2})/\d{4}',s)
+    slash=re.fullmatch(r'(\d{1,2})[/-](\d{1,2})[/-]\d{4}',s)
     if slash:
         a,b=map(int,slash.groups())
         if a!=b and max(a,b)<=12: return None
-    for fmt in ('%Y-%m-%d','%b %d, %Y','%B %d, %Y','%d %b %Y','%d %B %Y','%m/%d/%Y','%d/%m/%Y'):
+    for fmt in ('%Y-%m-%d','%b %d, %Y','%B %d, %Y','%d %b %Y','%d %B %Y','%m/%d/%Y','%d/%m/%Y','%d-%m-%Y'):
         try: return dt.strptime(s,fmt).date().isoformat()
         except ValueError: pass
     return None
@@ -345,6 +393,27 @@ def parse_ocr(rows):
             lines.append(row_map)
     return head,lines,other
 
+def recover_scan(raw,result,fields,scan_pages,deadline):
+    """One alternate segmentation. Keep the original OCR and require the same physical row."""
+    import time
+    evidence=fields['evidence']
+    pages={f['page'] for f in evidence.values() if f['value'] and not f['verified']} & scan_pages
+    if not pages or time.monotonic()+5>=deadline: return
+    try:
+        rows=independent(raw,deadline=deadline-2,retry_pages=pages)
+    except (TimeoutError,ValueError,OSError,subprocess.SubprocessError):
+        return
+    fields['retry_rows']=ocr_lines(rows)
+    retry=verify(result,rows)
+    for key,item in retry['evidence'].items():
+        if not item['verified'] or evidence[key]['verified']: continue
+        if '.' in key:
+            prefix=key.split('.')[0]+'.'
+            anchors=[v for k,v in evidence.items() if k.startswith(prefix) and v['verified']]
+            if not anchors or any(v['page']!=item['page'] or
+                    abs(mid(v['box'],1)-mid(item['box'],1))>.011 for v in anchors): continue
+        evidence[key]=dict(item,source='Alternate OCR')
+
 def ocr_lines(rows):
     """Merge word-level boxes into one normalized bounding box per extracted line for UI display."""
     out=[]
@@ -475,6 +544,9 @@ def verify(result,rows):
             hits=[b for score,b in matches if score==best]
             repeated_id=(k=='invoice' and best[0]==1 and refs=={re.sub(r'[\W_]','',v).casefold()})
             box=hits[0] if len(hits)==1 or (hits and repeated_id) else None
+            if k=='currency' and box and v.casefold() in ('rs','rs.') and any(
+                    n==page and 'gstin' in words for n,words,_,_ in catalog):
+                v='INR'
             evidence[prefix+k]=dict(value=v,page=page,quote=quote,box=box,verified=bool(box))
     if not rows: other.append("No independent text available. Check the scan and OCR installation.")
     return dict(evidence=evidence,components=other,count=len(lines))
