@@ -4,9 +4,11 @@
 
 **Offline baseline** — All eight invoices were held. No lines were allocated. All three clean invoices were missed. The live Gemini run produced no verified results.
 
+**Latest isolated replay** — Five cached Gemini readings and three OCR-only runs (03, 05, 08). Only 06 was Ready at ₹34,916. Seven holds, no wrong clearances. Invoice 03 still lacks verified price evidence. Both 01 and 02 need independent tax summary proof. No manual edits or posting.
+
 ## 1. Recover extraction and independently verify evidence
 
-- [ ] Trace invoices 01, 02 and 06 through `app.process`, `reader.verify` and `rules.review`. Record the first field that stops each match.
+- [x] Trace 01, 02 and 06 through extraction and review. Targeted OCR recovered both parties on 01 and 02. The third item code on 01 and second GST rate on 02 remain unresolved. Invoice 06 passed after reconciling signed rounding and the advance.
 - [ ] Retry uncertain fields using deskewed scans, targeted crops or embedded PDF text. Cap retries and preserve the original page and conflicting readings.
 - [ ] Keep the independent verification requirement. A timeout should trigger an internal retry, never a vendor request.
 
