@@ -68,7 +68,7 @@ function refreshWaiting() {
     row.classList.toggle('chase',overdue);
     if(row.dataset.due) $('td:last-child a',row).textContent=overdue?'Follow up now':'Check for reply';
     for(const time of row.querySelectorAll('time')){
-      time.textContent=new Date(time.dateTime).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+      time.textContent=new Date(time.dateTime).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST';
     }
     body.append(row);
   }
@@ -176,6 +176,10 @@ document.addEventListener('change', e=>{
 document.addEventListener('click',e=>{
   const b=e.target.closest('button,a,tr');
   if (!b) return;
+  if (b.matches('.request-toggle')) {
+    b.setAttribute('aria-expanded',String(b.getAttribute('aria-expanded')!=='true'));
+    return;
+  }
   const d=b.dataset;
   if (b.id==='stage-toggle') {
     const stages=$('#pipeline');

@@ -110,11 +110,13 @@ def waiting_item(r,owner,at):
     when=stamp(follow.get('time') if sent else requested)
     due=stamp(follow.get('next_check')) if sent else None
     if not due and when: due=when+timedelta(days=1)
+    def ist(dt):
+        return dt.astimezone(timezone(timedelta(hours=5,minutes=30))).strftime('%d %b %Y, %I:%M %p IST') if dt else ''
     chase=bool(due and due<=at)
     return dict(who=follow.get('to','Supplier') if sent else 'Supplier',
                 message=follow.get('message') if sent else 'Correction requested. Original message unavailable.',
                 channel='Simulated' if sent and follow.get('channel')=='Demo outbox' else 'Sent externally',
-                when=when.isoformat() if when else '',due=due.isoformat() if due else '',
+                when_ist=ist(when),due_ist=ist(due),when=when.isoformat() if when else '',due=due.isoformat() if due else '',
                 action='Follow up now' if chase else 'Check for reply',chase=chase)
 
 def route(s,r,role):

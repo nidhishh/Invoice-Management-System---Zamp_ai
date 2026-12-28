@@ -153,6 +153,8 @@ class Cases(unittest.TestCase):
         now=datetime(2026,12,28,tzinfo=timezone.utc)
         request=app.worker.waiting_item(dict(requested='2026-12-26T12:00:00Z'),'AP',now)
         self.assertEqual(request['action'],'Follow up now')
+        self.assertEqual(request['when_ist'],'26 Dec 2026, 05:30 PM IST')
+        self.assertEqual(request['due_ist'],'27 Dec 2026, 05:30 PM IST')
         assigned=app.worker.waiting_item(dict(followup=dict(state='draft',message='unsent')),'Finance Approver',now)
         self.assertEqual(assigned['channel'],'Assigned')
         self.assertFalse(assigned['when'])

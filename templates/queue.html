@@ -49,9 +49,9 @@
 <tr class="waiting-row" data-due="{{info.due}}" data-url="/runs/{{a.id}}#more">
 <td><a class="link" href="/runs/{{a.id}}#more">{{e.get('invoice',{}).get('value') or a.name}}</a><small>{{e.get('supplier',{}).get('value')}}</small></td>
 <td>{{info.who}}<small>{{info.channel}}</small></td>
-<td class="request-text">{{info.message}}</td>
-<td>{% if info.when %}<time datetime="{{info.when}}">{{info.when[:16]|replace('T',' ')}} UTC</time>{% else %}—{% endif %}</td>
-<td><a class="link" href="/runs/{{a.id}}#more">{{info.action}}</a>{% if info.due %}<small>Check <time datetime="{{info.due}}">{{info.due[:16]|replace('T',' ')}} UTC</time></small>{% endif %}</td>
+<td class="request-text"><button type="button" class="request-toggle" aria-expanded="false">{{info.message}}</button></td>
+<td>{% if info.when %}<time datetime="{{info.when}}">{{info.when_ist}}</time>{% else %}—{% endif %}</td>
+<td><a class="link" href="/runs/{{a.id}}#more">{{info.action}}</a>{% if info.due %}<small>Check <time datetime="{{info.due}}">{{info.due_ist}}</time></small>{% endif %}</td>
 </tr>{% endfor %}</tbody></table></div>
 <div class="empty" id="empty" {% if runs %}hidden{% endif %}><span class="tile">{{icon('inbox',22)}}</span><h3>Inbox clear</h3><p>Upload PDFs or run the morning inbox.</p></div></section>
 <a class="link mt-4" href="/balances" title="{% for k,v in po.items() %}{{k[0]}} {{cash(v[1])}} {% endfor %}{% for h in s.data.Receipts %}{{h.receipt_id}} · {{rec[(h.receipt_id,h.receipt_line_id)]}} {{h.unit}} {% endfor %}">Open PO balance {{cash(balance)}}</a>

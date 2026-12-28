@@ -52,3 +52,6 @@ details[open]>summary{margin-bottom:8px}
 #waiting-list .request-text{white-space:pre-wrap;overflow-wrap:anywhere;min-width:220px;max-width:440px;line-height:1.5}
 #waiting-list .chase td:last-child a{color:#b45309}
 #waiting-list time{white-space:nowrap}
+.request-toggle{display:block;text-align:left;width:clamp(210px,23vw,410px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;color:#1d4ed8}
+.request-toggle[aria-expanded=true]{white-space:pre-wrap;overflow-wrap:anywhere}
+.request-toggle:hover{text-decoration:underline}
