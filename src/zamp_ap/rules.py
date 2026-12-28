@@ -168,6 +168,7 @@ def review(state,r,now,advance=None):
     check('Duplicate risk',not copies if inv and vid else None,'Compare '+', '.join(sorted(set(copies))) if copies else ('No matching claim' if inv and vid else 'Verify supplier and invoice number'))
     r['vendor']=vid
     if advance: advance(4)
+    ambiguities=[]
     matches={}
     comparison=[]
     for i in range(1,r['count']+1):
@@ -186,6 +187,12 @@ def review(state,r,now,advance=None):
             candidates=[(p,h) for p,h in candidates if not e[f'{i}.po']['value'] and not e[f'{i}.receipt']['value']
                         and key(p)==(link['po'],link['order_line']) and receipt(h)==(link['receipt'],link['receipt_line'])
                         and state['version']==link['version']]
+        if (not e[f'{i}.po']['value'] and not e[f'{i}.receipt']['value']
+                and get('qty') and get('qty')>0):
+            fits=[p['po_id']+'/'+h['receipt_id'] for p,h in candidates
+                  if min(po[key(p)][0],rec[receipt(h)])>=get('qty')]
+            if len(fits)>1:
+                ambiguities.append(f"Line {i}: {len(fits)} matches - "+', '.join(fits))
         matches[i]=candidates
         row={k:e[f'{i}.{k}']['value'] for k in ('code','description','qty','rate','basis','percent','po','receipt')}
         comparison.append(row)
@@ -304,6 +311,8 @@ def review(state,r,now,advance=None):
     r['comparison']=comparison
     check('Supplier variance',count<3 and amount<500000 if vid and len(alloc)==r['count'] and not copies else None,
           f"{count} positive claims in last five · {cash(amount)} in 30 days · review at 3 claims or ₹5,000")
+    r['ambiguous_links']=ambiguities
+    r['vendor_status']=vendor['status'].lower() if vendor else ''
     r.update(checks=checks,usage=usage,alloc=alloc,vendor=vid,competition={},snapshot=state['version'],
              status='Duplicate blocked' if duplicate else 'Ready' if all(c['ok'] for c in checks) else 'Needs review')
 
@@ -324,4 +333,47 @@ def refresh(state,active=None,advance=None):
             r=state['runs'][rid]
             gap=total-D(r['usage'][k]['available'])
             if gap>0: r['competition'][k]=dict(total=str(total),gap=str(gap),members=members)
+    for r in pending:
+        update_assignment(r,now)
 
+
+def internal_issue(r):
+    """Route verified procurement facts internally even if unrelated fields need AP."""
+    if r['status']!='Needs review' or r.get('competition') or r.get('link_hold'): return
+    bad={c['name']:c['detail'] for c in r['checks'] if not c['ok']}
+    if 'Duplicate risk' in bad or 'Procurement sync' in bad: return
+    if r.get('vendor_status')=='suspended':
+        return ('Review suspension','Procurement',
+                f"Vendor {r['vendor']} is suspended. Confirm vendor status before processing. Do not contact the supplier.")
+    if 'Buyer' in bad or r.get('vendor_status')!='approved': return
+    shortages=[name+' '+detail for name,detail in bad.items() if name.startswith('Receipt ')]
+    if shortages and 'Supplier' not in bad:
+        return ('Confirm delivery','Receiving',
+                '. '.join(shortages)+'. Confirm the physical count and update the receipt if necessary.')
+    if r.get('ambiguous_links'):
+        return ('Confirm order','Procurement',
+                '. '.join(r['ambiguous_links'])+'. Confirm the applicable order and receipt for each line.')
+
+
+def update_assignment(r,now):
+    issue=internal_issue(r)
+    task=dict(action=issue[0],target=issue[1],reason=issue[2]) if issue else None
+    previous=r.get('internal_assignment')
+    # Only replace our own unsent draft. A manual edit, response or dispatch
+    # belongs to the correspondence workflow and must survive a refresh.
+    follow=r.get('followup') or {}
+    if follow.get('automatic') and follow.get('state')=='draft' and previous!=task:
+        r.pop('followup')
+    if task and not r.get('followup') and not r.get('requested'):
+        ref=r['evidence']['invoice']
+        subject=('Invoice '+ref['value']) if ref['verified'] else 'Invoice under review'
+        r['followup']=dict(to=task['target'],state='draft',automatic=True,
+                           message=subject+' - '+task['reason'],channel='Internal draft',
+                           time=now.isoformat(),next_check=None)
+    if previous==task: return
+    if previous:
+        r.pop('internal_assignment')
+        r.setdefault('events',[]).append([now.isoformat(),'Closed internal assignment to '+previous['target']])
+    if task:
+        r['internal_assignment']=task
+        r.setdefault('events',[]).append([now.isoformat(),'Assigned to '+task['target']+' - '+task['reason']])

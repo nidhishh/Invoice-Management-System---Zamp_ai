@@ -79,6 +79,9 @@ def recall(s,r,reason,actor):
     advances.remaining(s)
 
 def issue(r):
+    if r.get('internal_assignment') and r['status']=='Needs review':
+        task=r['internal_assignment']
+        return task['action'],task['target'],task['reason']
     bad=[c['name'] for c in r.get('checks',[]) if not c['ok']]
     if 'Procurement sync' in bad: return ('Refresh source','Procurement','The purchasing source is stale or unavailable. Restore the connection and sync before approval.')
     if r.get('link_hold'): return ('Match reply','AP','The reply has no unique parent. Check the thread and supplier before linking it.')
@@ -128,6 +131,7 @@ def route(s,r,role):
     owner='AP'
     bucket='Exceptions'
     if waiting: owner=follow.get('to','Supplier'); bucket='Waiting'; act='Await '+owner.lower()
+    elif st=='Needs review' and r.get('internal_assignment'): owner=target
     elif st=='Processing': bucket=act='Processing'
     elif st=='Failed': act='Retry reading'
     elif st=='Ready' and not r.get('competition'):

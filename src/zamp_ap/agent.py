@@ -72,6 +72,14 @@ def investigate(r,token,pending,raw,issue,model=False):
     deadline=time.monotonic()+60
     steps=[]
     case=dict(context=token,steps=steps,state='needs human',mode='Offline rules',reason=issue[2],target=issue[1])
+    # Preserve the normal PO search when the supplier is verified.
+    task=r.get('internal_assignment')
+    searchable=task and task['action']=='Confirm order' and any(
+        c['name']=='Supplier' and c['ok'] for c in r['checks'])
+    if task and not searchable:
+        case.update(target=task['target'],reason=task['reason'],draft=task['reason'])
+        steps.append(dict(tool='review_procurement',input={},found=task['reason']))
+        return case
     bad=[c for c in r['checks'] if not c['ok']]
     uncertain=next((k for k,f in r['evidence'].items() if not f['verified'] and f['value']),None)
     line=next((i for i in range(1,r['count']+1) if any(c['name'].startswith(f'Line {i} ') and
