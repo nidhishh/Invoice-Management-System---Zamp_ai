@@ -6,12 +6,12 @@
 <title>{{'Invoice review' if r else 'Accounts payable'}} · Zamp</title>
 <link rel="preload" href="/static/Inter-Latin-Variable.woff2" as="font" type="font/woff2" crossorigin>
 {# Version static CSS/JS URLs with file mtime so browsers always load the latest assets after edits. #}
-<link rel="stylesheet" href="{{asset('app.css')}}"><script src="{{asset('app.js')}}" defer></script><link rel="stylesheet" href="{{asset('worker.css')}}">{% if page in ('queue','review') %}<link rel="stylesheet" href="{{asset('dashboard.css')}}">{% endif %}{% if page=='review' %}<link rel="stylesheet" href="{{asset('review.css')}}">{% endif %}</head>
+<link rel="stylesheet" href="{{asset('app.css')}}"><script src="{{asset('app.js')}}" defer></script><link rel="stylesheet" href="{{asset('worker.css')}}">{% if page in ('queue','review','balances') %}<link rel="stylesheet" href="{{asset('dashboard.css')}}">{% endif %}{% if page=='review' %}<link rel="stylesheet" href="{{asset('review.css')}}">{% endif %}{% if page=='balances' %}<link rel="stylesheet" href="{{asset('orders.css')}}"><script defer src="{{asset('orders.js')}}"></script>{% endif %}</head>
 <body data-page="{{page}}">
 <aside>
 <a class="brand" href="/" aria-label="Zamp home"><svg width="31" height="31" viewBox="0 0 32 32" fill="#1d4ed8"><path d="M5 4H29L24 11H0ZM12 13H24L10 28H3ZM16 21H32L27 28H10Z"/></svg><span>zamp</span></a>
 <div class="side-label">Accounts payable</div>
-<nav>{% for id,url,title,ic in [('queue','/','Dashboard','inbox'),('balances','/balances','Balances','wallet'),('imports','/imports','Data Import','database')] %}
+<nav>{% for id,url,title,ic in [('queue','/','Dashboard','inbox'),('balances','/balances','Purchase orders','wallet'),('imports','/imports','Data Import','database')] %}
 <a title="{{title}}" class="{{'current' if page==id or (r and id=='queue')}}" href="{{url}}">{{icon(ic,19)}}<span>{{title}}</span></a>{% endfor %}</nav>
 <div class="profile"><b>AP</b><span>{{display_role}}<small>{{'Central workspace' if central else s.reviewer}}</small></span></div></aside>
 <div class="shell"><header><div class="flex items-center gap-3 min-w-0">{{icon('building-2',18)}}<span class="truncate workspace" title="{{s.dataset}}">{{"AP inbox · " if central}}{{s.dataset}}</span><span class="version">v{{s.version}}</span></div>

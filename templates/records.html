@@ -1,11 +1,10 @@
 {% if page=='balances' %}
-<h1>Balances</h1><p>Open order value uses contracted rates. Only approved claims reduce balances.</p>
-<section class="card mt-6 scroll"><div class="row pad"><h2>Purchase orders</h2><strong>{{cash(balance)}} open</strong></div>
-<table><thead><tr><th>Order / Line</th><th>SKU</th><th>Ordered</th><th>Open units</th><th>Unbilled receipts</th><th class="num">Open value</th></tr></thead><tbody>
-{% for p in s.data.PO_Lines %}{% set k=(p.po_id,p.line_id) %}<tr><td>{{k|join(' / ')}}</td><td>{{p.item_code}}</td><td>{{p.ordered_qty}}</td><td>{{po[k][0]}}</td><td>{% for h in s.data.Receipts if (h.po_id,h.line_id)==k %}{{h.receipt_id}} · {{rec[(h.receipt_id,h.receipt_line_id)]}} {{h.unit}}<br>{% endfor %}</td><td class="num">{{cash(po[k][1])}}</td></tr>{% endfor %}</tbody></table></section>
+{% include 'orders.html' %}
+<details class="card pad mt-5"><summary>Approval history and advances</summary>
 <section class="card mt-5 scroll"><h2 class="pad">Approved allocations</h2><table><thead><tr><th>Invoice</th><th>PO</th><th>GRN</th><th>Quantity</th><th>Gross billed</th><th>Net PPV</th></tr></thead>
 {% for a in s.data.Prior_Approvals+s.posted %}<tr><td>{{a.invoice_number}}</td><td>{{a.po_id}}</td><td>{{a.receipt_id}}</td><td>{{a.qty}}</td><td>{{cash(D(a.gross)*100)}}</td><td>{{cash(D(a.ppv)*100) if a.ppv is defined else '—'}}</td></tr>{% endfor %}</table></section>
 {% if free %}<section class="card pad mt-5"><h2>Available advances</h2>{% for k,v in free.items() %}<p>{{k}} · {{cash(v)}}</p>{% endfor %}</section>{% endif %}
+</details>
 {% else %}
 <div class="mb-6"><h1>Data Import</h1><p>Connect the AP inbox and keep purchasing records up to date.</p></div>{% include 'connections.html' %}
 <section class="card pad mt-6 max-w-3xl"><h2>Procurement snapshot</h2><p class="mt-2">Upload a clean workbook/CSVs <b>or</b> drop messy department Excel sheets (or an entire messy folder). The Sheet Ingestion Agent maps tabs/columns, skips junk &amp; cancelled rows, and validates every rule.</p>

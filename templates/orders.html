@@ -1,0 +1,55 @@
+{% macro invoice(item) %}
+{% if item.rid %}<a class="link" href="/runs/{{item.rid}}">{{item.ref}}</a>{% else %}{{item.ref}} <small>Imported</small>{% endif %}
+{% endmacro %}
+<div class="row dashboard-head flex-wrap gap-3">
+<div><h1>Purchase orders</h1><p>Amounts include GST. Only approvals reduce the PO balance.</p></div>
+<div class="num"><small>Open approval balance</small><h2>{{rupees(balance)}}</h2></div></div>
+{% if s.sync_error %}<div class="alert">Showing the last valid snapshot. {{s.sync_error}} <a class="link" href="/imports">Check connection</a></div>{% endif %}
+{% if order_lines %}
+{% set first=order_lines[0] %}
+{% set p=first.order %}
+{% if first.check or first.left %}
+<section class="priority-slip">
+<img src="/static/slip.svg" alt="">
+<div class="why"><small>{{p.po_id}} &middot; LINE {{p.line_id}} &middot; {{p.item_code}}</small>
+<h3>{{first.vendor}}</h3>
+<b>{% if first.issue %}{{first.issue.ref}} &middot; {{work[first.issue.rid].summary}}{% elif first.check %}More arrived than ordered{% elif first.received %}Part of the order has arrived{% else %}No receipt recorded{% endif %}</b>
+<p>{{first.received}} of {{p.ordered_qty}} {{p.unit}} received.{% if first.left %} {{first.left}} {{p.unit}} still to arrive.{% endif %}{% if first.pending and not first.issue %} {{rupees(first.pending)}} billed on pending invoices.{% endif %}</p></div>
+<div class="ticket"><span>{{'Pending bills' if first.issue else 'Still to receive' if first.left else 'Open approval balance'}}</span><strong>{{rupees(first.pending if first.issue else first.outstanding if first.left else first.balance[1])}}</strong>
+{% if first.issue %}<a href="/runs/{{first.issue.rid}}">Review invoice</a>{% else %}<button data-open="order-1">Check delivery</button>{% endif %}</div></section>
+{% endif %}
+<div class="row order-tools flex-wrap gap-3">
+<div class="actions" aria-label="Filter purchase orders">
+{% for name,label in [('all','All lines'),('check','Needs review'),('open','Awaiting delivery')] %}
+<button class="pill" aria-pressed="{{'true' if loop.first else 'false'}}" data-orders="{{name}}">{{label}}</button>
+{% endfor %}</div>
+<label class="search">{{icon('search')}}<input type="search" id="order-search" placeholder="Order, vendor or invoice" aria-label="Search purchase orders"></label></div>
+<div class="card scroll">
+<table class="order-table"><thead><tr><th>Vendor / Order</th><th class="num">Ordered</th><th class="num">Received</th><th class="num">Billed<br>and approved</th><th class="num">Still to arrive</th><th>Status</th><th>Invoices</th></tr></thead>
+<tbody>{% for line in order_lines %}{% set p=line.order %}
+<tr data-order data-check="{{1 if line.check else 0}}" data-openqty="{{1 if line.left else 0}}" data-sku="{{p.item_code}} {{p.description}}">
+<td><b>{{line.vendor}}</b><button class="link" data-open="order-{{loop.index}}">{{p.po_id}} / {{p.line_id}}</button><small>{{p.item_code}}</small></td>
+<td class="num">{{rupees(line.ordered)}}<small>{{p.ordered_qty}} {{p.unit}}</small></td>
+<td class="num">{{rupees(line.delivered)}}<small>{{line.received}} {{p.unit}}</small></td>
+<td class="num">{{rupees(line.billed)}}{% if line.pending %}<small>Pending {{rupees(line.pending)}}</small>{% endif %}</td>
+<td class="num">{{rupees(line.outstanding)}}<small>{{line.left}} {{p.unit}}</small></td>
+<td><span class="badge {{'needs' if line.check or line.left else 'ready'}}">{{line.status}}</span></td>
+<td>{% for item in line.links %}<div>{{invoice(item)}}{% if item.rid %}<small>{{item.state}}</small>{% endif %}</div>{% else %}&mdash;{% endfor %}</td>
+</tr>{% endfor %}</tbody></table>
+<p id="no-orders" class="pad" role="status" hidden>No matching lines. Change the filter or search another order.</p>
+</div>
+<p class="order-note">Open an order to check delivery records. Pending bills may compete for the same goods and are excluded from approved amounts.</p>
+{% for line in order_lines %}{% set p=line.order %}
+<dialog class="order-dialog" aria-label="Order {{p.po_id}} line {{p.line_id}}" id="order-{{loop.index}}">
+<div class="row"><h2>{{p.po_id}} / {{p.line_id}}</h2><button data-close aria-label="Close">{{icon('x')}}</button></div>
+<h3>{{line.vendor}}</h3><p>{{p.item_code}} &middot; {{p.description}}</p>
+<p>{{p.ordered_qty}} {{p.unit}} at {{amount(p.net_rate)}} each before {{p.tax_rate}}% GST</p>
+<h3>Delivery records</h3>
+{% for h in line.receipts %}<div class="row"><b>{{h.receipt_id}}</b><span>{{h.counted_qty}} {{h.unit}} received on {{review_ui.invoice_date(h.received_on[:10])}}</span></div>
+<small>Available for approval: {{h.receipt_id}} · {{rec[(h.receipt_id,h.receipt_line_id)]}} {{h.unit}}</small>
+{% else %}<p>No receipt recorded. Confirm delivery with receiving.</p>{% endfor %}
+<h3>Linked invoices</h3>
+{% for item in line.links %}<div class="row"><span>{{invoice(item)}}</span><span>{{item.state}}</span></div>{% else %}<p>No matched invoices yet.</p>{% endfor %}
+<h3>Open approval balance</h3><div class="row"><span>{{line.balance[0]}} {{p.unit}}</span><b>{{cash(line.balance[1])}}</b></div>
+</dialog>{% endfor %}
+{% else %}<div class="card pad"><h2>No purchase orders yet</h2><a class="link" href="/imports">Import procurement records</a></div>{% endif %}
