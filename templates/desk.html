@@ -6,7 +6,7 @@
 <title>{{'Invoice review' if r else 'Accounts payable'}} · Zamp</title>
 <link rel="preload" href="/static/Inter-Latin-Variable.woff2" as="font" type="font/woff2" crossorigin>
 {# Version static CSS/JS URLs with file mtime so browsers always load the latest assets after edits. #}
-<link rel="stylesheet" href="{{asset('app.css')}}"><script src="{{asset('app.js')}}" defer></script><link rel="stylesheet" href="{{asset('worker.css')}}">{% if page=='queue' %}<link rel="stylesheet" href="{{asset('dashboard.css')}}">{% endif %}</head>
+<link rel="stylesheet" href="{{asset('app.css')}}"><script src="{{asset('app.js')}}" defer></script><link rel="stylesheet" href="{{asset('worker.css')}}">{% if page in ('queue','review') %}<link rel="stylesheet" href="{{asset('dashboard.css')}}">{% endif %}{% if page=='review' %}<link rel="stylesheet" href="{{asset('review.css')}}">{% endif %}</head>
 <body data-page="{{page}}">
 <aside>
 <a class="brand" href="/" aria-label="Zamp home"><svg width="31" height="31" viewBox="0 0 32 32" fill="#1d4ed8"><path d="M5 4H29L24 11H0ZM12 13H24L10 28H3ZM16 21H32L27 28H10Z"/></svg><span>zamp</span></a>

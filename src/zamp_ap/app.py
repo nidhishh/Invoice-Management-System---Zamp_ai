@@ -11,7 +11,7 @@ from zamp_ap.paths import ENV_FILE, SECRET_FILE, STATIC_DIR, SAMPLES_DIR, TEMPLA
 from zamp_ap.storage import workspace,document,initialize,transaction
 from zamp_ap.procurement import imported,balances,D,key as po_key,receipt
 from zamp_ap.rules import refresh,cash
-from zamp_ap import dashboard, agent, worker, release_checks, reader, pipeline, advances, intake, sources, mailbox_sync, sheet_agent
+from zamp_ap import review_ui, dashboard, agent, worker, release_checks, reader, pipeline, advances, intake, sources, mailbox_sync, sheet_agent
 import threading, time
 from time import perf_counter
 from zamp_ap.procurement import money,seeded
@@ -55,7 +55,7 @@ def asset(name):
     # Append file mtime as a version query param so browsers reload updated CSS/JS instead of using stale cache.
     return f"/static/{name}?v={int((STATIC_DIR/name).stat().st_mtime)}"
 
-env.globals.update(amount=amount,uid=uid,stamp=stamp,display=display,D=D,cash=cash,asset=asset)
+env.globals.update(review_ui=review_ui,amount=amount,uid=uid,stamp=stamp,display=display,D=D,cash=cash,asset=asset)
 def require(ok,msg):
     if not ok: raise HTTPException(409,msg)
 def find(s,rid):
