@@ -1,0 +1,59 @@
+/* Queue only. Other pages keep their current layout. */
+body{background:#f6f7fa;color:#101f3c;--blue:#204cdb}
+aside{background:#101f40 url('/static/lines.svg') no-repeat center 79% / 100% auto;color:white}
+aside .brand,aside .profile,aside nav a.current{color:white}
+aside .brand span{font:700 27px Georgia;letter-spacing:-1px}
+aside .brand svg{fill:#80a4ff}
+aside .profile,aside .brand{border-color:#354668}
+aside .side-label,aside nav a,aside .profile small{color:#c0cde5}
+aside nav a.current,aside nav a:hover,aside .profile b{background:#294273;color:white}
+.dashboard-head h1,#list-title{font:normal 34px/1.15 Georgia;letter-spacing:-.035em}
+.dashboard-head p{font-size:13px;margin-top:4px}
+.metrics.impact{grid-template-columns:repeat(4,minmax(0,1fr));margin:16px 0 22px}
+.metrics.impact button{padding:13px 20px;background:white;font-size:14px;font-weight:600}
+.metrics.impact strong{color:#101f3c;font-size:clamp(19px,1.75vw,28px);margin:4px 0}
+.metrics.impact button:hover,.metrics.impact [aria-pressed=true]{background:#e4ebff;color:var(--blue)}
+.metrics.impact [aria-pressed=true]{box-shadow:inset 0 -3px var(--blue)}
+#history{border:0;background:none;box-shadow:none;overflow:visible}
+#history>.row{padding:0}
+#history .filters{padding:10px 0 14px;flex-wrap:wrap}
+#history .scroll{border:0;background:none}
+#history table:not(dialog table){background:white;border-radius:12px;overflow:hidden}
+#history th{background:#edf1f8}
+#history .run td{padding:14px 16px;white-space:normal;overflow-wrap:anywhere}
+#history .run td.num{white-space:nowrap;font-weight:650}
+#history .run .secondary{color:#173fad;background:#eef3ff;border:0}
+#history .run td:first-child a{color:#142d60;text-decoration:underline;text-decoration-color:#bac8e7;text-underline-offset:4px}
+.priority-slip{display:flex;align-items:center;gap:18px;background:#204cdb;color:white;border-radius:14px;overflow:hidden;margin-bottom:16px}
+.priority-slip img{width:102px;margin-left:22px}
+.priority-slip .why{padding:22px 0;flex:1;min-width:0;overflow-wrap:anywhere}
+.priority-slip small{color:#edf2ff;letter-spacing:.14em;font-size:11px;font-weight:700}
+.priority-slip h3{color:white;font-size:23px;margin:8px 0 6px;letter-spacing:-.03em}
+.priority-slip h3 span{color:#e4ebff;font-size:14px;letter-spacing:0;font-weight:450}
+.priority-slip b{font-size:17px}
+.priority-slip p{color:#f3f6ff;font-size:14px;margin-top:5px;max-width:68ch}
+.ticket{align-self:stretch;min-width:23%;max-width:32%;padding:22px;position:relative;background:#1b42c5;display:flex;flex-direction:column;align-items:center;justify-content:center;border-left:2px dashed #7797ff}
+.ticket:before,.ticket:after{content:'';position:absolute;left:-10px;top:-9px;background:#f6f7fa;width:18px;height:18px;border-radius:50%}
+.ticket:after{top:auto;bottom:-9px}
+.ticket strong{font-size:clamp(20px,2vw,32px);letter-spacing:-.04em;margin:5px 0 12px;overflow-wrap:anywhere;max-width:100%}
+.ticket a,.ticket button{background:white;color:#133aaf;font-weight:650;border-radius:8px;padding:11px 20px;text-align:center}
+.ticket a:hover,.ticket button:hover{text-decoration:underline}
+.quick .row h2{font:normal 24px Georgia}
+.quantities label{display:grid;grid-template-columns:76px 1fr auto;gap:12px;align-items:center;margin-top:6px}
+.quantities meter{width:100%;height:20px}
+.quantities meter::-webkit-meter-optimum-value{background:var(--blue)}
+.approval-slip{position:fixed;left:0;top:0;z-index:200;pointer-events:none;padding:10px 15px;background:#102345;color:white;border-radius:10px}
+@media(max-width:1000px){.priority-slip img{display:none}.priority-slip .why{padding:18px}.metrics.impact button{padding:12px}aside{background-image:none}}
+@media(max-width:720px){.metrics.impact{grid-template-columns:repeat(2,1fr)}.priority-slip{display:block}.ticket{border:0;max-width:none;flex-flow:row wrap;gap:12px;padding:12px}.ticket strong{margin:0}.ticket:before,.ticket:after{display:none}.dashboard-head h1,#list-title{font-size:27px}}
+
+.metrics.impact button{display:flex;flex-direction:column;align-items:flex-start;gap:0;background:white;min-width:0}
+.metrics.impact button strong{color:#142340;line-height:1.2}
+.metrics.impact button small{white-space:normal;text-align:left}
+.metrics.impact button:hover,.metrics.impact button[aria-pressed=true]{background:#e4ebff}
+.priority-slip[hidden],#history [hidden]{display:none!important}
+#history .scroll{overflow-x:auto}
+
+.quick .quick-title{background:#204cdb;margin:-24px -24px 0;padding:19px 24px;border-bottom:2px dashed #acc3ff}
+.quick .quick-title h2,.quick .quick-title button{color:white}
+.quick summary{color:#204cdb;font-weight:600;cursor:pointer}
+.quick details{max-width:100%;min-width:0}

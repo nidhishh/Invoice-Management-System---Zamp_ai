@@ -56,6 +56,7 @@ if (drop) {
   if (all('.pill').some(b=>b.dataset.filter===params.get('filter'))) filter=params.get('filter');
   $('#query').oninput = applyFilters;
   applyFilters();
+  showRecordedApproval();
 }
 function refreshWaiting() {
   const body=$('#waiting-list tbody');
@@ -82,6 +83,9 @@ function applyFilters() {
   $('#waiting-list').hidden=!waiting;
   if(waiting) refreshWaiting();
   const q = $('#query').value.trim().toLowerCase();
+  const first = $('.priority-slip');
+  const featured = first && filter === 'Open' && !q;
+  if (first) first.hidden = !featured;
   let total = 0;
   for (const row of all(waiting?'.waiting-row':'.run')) {
     const matches = filter === 'Open' ? (row.dataset.mine==='1'||row.dataset.status==='Processing')
@@ -89,7 +93,9 @@ function applyFilters() {
       : filter === 'All' || filter===row.dataset.bucket;
     row.hidden = !matches || !row.textContent.toLowerCase().includes(q);
     if (!row.hidden) total++;
+    if (featured && row.dataset.id === first.dataset.first) row.hidden = true;
   }
+  $('#invoice-list').hidden = waiting || total === (featured ? 1 : 0);
   $('#empty').hidden = total > 0;
   $('#list-title').textContent = ({Open:'My inbox',All:'All invoices',Ready:'Ready to approve',Exceptions:'Needs your decision',Waiting:'Waiting on others'})[filter] || filter;
   if (!total && all('.run').length) {
@@ -102,8 +108,15 @@ function applyFilters() {
     $('#empty p').textContent='Requests and pending assignments will appear here.';
   }
   $('#erp').hidden=filter!=='Ready for ERP';
+  $('#count').hidden = filter === 'Open';
+  if (filter === 'Open') {
+    const pending = all('.run[data-status="Processing"]').filter(row=>!row.hidden).length;
+    const n = total - pending;
+    $('#list-title').textContent = n ? n + (n===1?' invoice needs you':' invoices need you')
+      : pending ? 'Checking invoices' : q ? 'Search results' : 'Your inbox';
+  }
   $('#count').textContent = total;
-  all('.pill').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.filter===filter)));
+  all('[data-filter]').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.filter===filter)));
 }
 
 function openDoc(type,target) {
@@ -213,6 +226,11 @@ document.addEventListener('click',e=>{
   if (b.matches('[data-close]')) b.closest('dialog').close();
   if ((b.id==='confirm'||b.hasAttribute('data-confirm')) && b.form.reportValidity()) {
     b.disabled=true;
+    if (b.form.dataset.run) {
+      try {
+        sessionStorage.setItem('approvalRequest', b.form.elements.key.value);
+      } catch { /* Storage is optional for the visual confirmation. */ }
+    }
     HTMLFormElement.prototype.submit.call(b.form);
   }
 });
@@ -301,3 +319,30 @@ async function monitorQueue(){
   setTimeout(monitorQueue,document.querySelector('.run[data-status=Processing]')?500:5000);
 }
 if ($('#queue-version')) setTimeout(monitorQueue,document.querySelector('.run[data-status=Processing]')?500:5000);
+
+// Only animate when the server returned an approved row for this submission.
+function showRecordedApproval() {
+  let key;
+  try {
+    key = sessionStorage.getItem('approvalRequest');
+    sessionStorage.removeItem('approvalRequest');
+  } catch { return; }
+  if (!key) return;
+  const row = all('.run[data-status="Approved"]').find(r=>r.dataset.post===key);
+  if (!row) return;
+  const ref = $('td small', row).textContent;
+  notify(ref + ' approved. No payment sent.');
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const target = $('.metrics [data-filter="Ready for ERP"]');
+  const badge = document.createElement('span');
+  badge.className = 'approval-slip';
+  badge.textContent = ref + '  ' + $('td.num',row).textContent;
+  document.body.append(badge);
+  const rect = target.getBoundingClientRect();
+  const x = rect.left + (rect.width - badge.offsetWidth)/2;
+  const y = rect.top + rect.height/2;
+  badge.animate([{transform:'translate(40vw,55vh)'}, {
+    transform:'translate('+x+'px,'+y+'px) scale(.72)',opacity:0
+  }],{duration:720,easing:'ease-out'}).onfinish=()=>badge.remove();
+  target.animate([{background:'#c4d8ff'}, {background:'#fff'}],{duration:850,delay:420});
+}

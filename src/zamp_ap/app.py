@@ -11,7 +11,7 @@ from zamp_ap.paths import ENV_FILE, SECRET_FILE, STATIC_DIR, SAMPLES_DIR, TEMPLA
 from zamp_ap.storage import workspace,document,initialize,transaction
 from zamp_ap.procurement import imported,balances,D,key as po_key,receipt
 from zamp_ap.rules import refresh,cash
-from zamp_ap import agent, worker, release_checks, reader, pipeline, advances, intake, sources, mailbox_sync, sheet_agent
+from zamp_ap import dashboard, agent, worker, release_checks, reader, pipeline, advances, intake, sources, mailbox_sync, sheet_agent
 import threading, time
 from time import perf_counter
 from zamp_ap.procurement import money,seeded
@@ -227,7 +227,7 @@ def view(request:Request,rid:str=''):
     owned={a['id'] for a in runs if work[a['id']]['mine']}
     runs.sort(key=lambda a:(a['id'] not in owned,work[a['id']]['bucket']!='Ready'))
     next_run=next((item for item in runs if item!=r and item['id'] in owned),None)
-    return HTMLResponse(env.get_template('desk.html').render(work=work,human_only=worker.human_only(),ap_cap=central_policy(),policy=worker.policy(s),display_role=display_role,
+    return HTMLResponse(env.get_template('desk.html').render(work=work,board=dashboard.summary(runs, work) if page=='queue' else None,human_only=worker.human_only(),ap_cap=central_policy(),policy=worker.policy(s),display_role=display_role,
         impact=worker.impact(runs,work),task=work[rid] if r else {},can_approve=r and routes[rid]==actor,routes=routes,owned=owned,actor=actor,next_run=next_run,changed=request.query_params.get('changed'),s=s,r=r,runs=runs,
         readiness=release_checks.evidence(s,sources.source_name(),bool(os.getenv('DATABASE_URL')),
             reader.find_tesseract(),gemini_enabled()) if page=='imports' and sid==sources.CENTRAL else {},
