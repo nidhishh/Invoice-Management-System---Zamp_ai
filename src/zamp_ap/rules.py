@@ -128,6 +128,11 @@ def review(state,r,now,advance=None):
             if key(h)==key(p) and p['vendor_id']==vid and p['buyer_id']==read('buyer')
             and p['item_code']==get('code') and p['unit']==get('unit')
             and (not get('po') or p['po_id']==get('po')) and (not get('receipt') or h['receipt_id']==get('receipt'))]
+        # Only implicit links may discard exhausted history. Keep partial
+        # receipts visible for shortage checks and never override a printed reference.
+        if not e[f'{i}.po']['value'] and not e[f'{i}.receipt']['value']:
+            available=[(p,h) for p,h in candidates if po[key(p)][0]>0 and rec[receipt(h)]>0]
+            if available: candidates=available
         link=r.get('links',{}).get(str(i))
         if link:
             candidates=[(p,h) for p,h in candidates if not e[f'{i}.po']['value'] and not e[f'{i}.receipt']['value']
@@ -170,7 +175,7 @@ def review(state,r,now,advance=None):
             continue
         p,h=candidates[0]
         k,b=key(p),receipt(h)
-        link='Confirmed' if link else 'Explicit' if get('po') and get('receipt') else 'Inferred'
+        link='Confirmed' if r.get('links',{}).get(str(i)) else 'Explicit' if get('po') and get('receipt') else 'Inferred'
         check(label+link,True,f"{get('code')} · {get('description')} ↔ {p['description']} · {k[0]} ordered {p['ordered_qty']} · {b[0]} received {h['counted_qty']} on {h['received_on']} · billed {D(h['counted_qty'])-rec[b]} previously")
         check(label+'Tax',None if pct is None else pct==D(p['tax_rate']),f"{pct}% billed / {p['tax_rate']}% agreed")
         for term in data['Terms']:
@@ -202,14 +207,15 @@ def review(state,r,now,advance=None):
         diff=money(read('gross'))-gross_sum
         if abs(diff)<=100: r['round_off_paise']=diff
         printed=[x['text'] for x in r.get('ocr_rows',[]) if re.search(r'\bround[\s-]*off\b',x['text'],re.I)]
+        def rounding(text):
+            match=re.fullmatch(r'\s*round[\s-]*off\s*:?\s*(?:\u20b9|INR|Rs\.?)?\s*([+-]?)\s*'+AMOUNT+r'\s*',text,re.I)
+            if match: return money(match[1]+match[2].replace(',',''))
         if printed:
-            parsed=[re.fullmatch(r'\s*round[\s-]*off\s*:?\s*([+-]?)\s*(?:₹|INR)?\s*'+AMOUNT+r'\s*',x,re.I) for x in printed]
-            check('Printed rounding',len(parsed)==1 and bool(parsed[0]) and money(parsed[0][1]+parsed[0][2].replace(',',''))==diff,'Check printed adjustment against '+cash(diff))
-        for text in r['components']:
-            pattern=r'\s*round\s*off\s*:?\s*([+-]?)\s*(?:₹|INR)?\s*'+AMOUNT+r'\s*'
-            m=re.fullmatch(pattern,text,re.I)
-            if m and abs(diff)<=100 and money(m[1]+m[2].replace(',',''))==diff and any(text.strip()==row['text'].strip() for row in r.get('ocr_rows',[])):
-                r['validated_components'].append(text)
+            valid=len(printed)==1 and rounding(printed[0])==diff and abs(diff)<=100
+            check('Printed rounding',valid,'Check printed adjustment against '+cash(diff))
+            claims=[x for x in r['components'] if re.search(r'\bround[\s-]*off\b',x,re.I)]
+            if valid and len(claims)==1 and rounding(claims[0])==diff:
+                r['validated_components'].extend(claims)
     for name,amount,valid in [('net',net_sum,all_net),('gross',gross_sum,all_gross),('tax',gross_sum-net_sum,all_gross and all_net)]:
         v=read(name)
         if name=='gross' and r['round_off_paise']:

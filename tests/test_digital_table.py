@@ -26,3 +26,16 @@ Advance AX: 10"""
         self.assertIn('Conflicting invoice on page 2', extra)
         self.assertIn('Advance AX: 10', extra)
         self.assertFalse(reader.verify((head, lines, extra), [])['evidence']['1.code']['verified'])
+
+    def test_signed_rounding_requires_one_matching_printed_amount(self):
+        from tests.test_reliability import fixture
+        from zamp_ap import rules
+        for claims, ready in [(['Round Off: -0.36'], True),
+                              (['Round Off: +0.36'], False),
+                              (['Round Off: -0.36'] * 2, False)]:
+            state, run = fixture()
+            run['evidence']['gross']['value'] = '47199.64'
+            run['components'] = claims
+            run['ocr_rows'] = [dict(text='Round Off -0.36', page=1)]
+            rules.refresh(state)
+            self.assertEqual(run['status']=='Ready', ready)
