@@ -230,7 +230,9 @@ def view(request:Request,rid:str=''):
                 item.update(case=case,target=case['target'],why=case['reason'])
                 if case.get('proposal'): item['action']='Confirm order link'
                 elif case.get('draft') and case['target']=='Procurement': item['action']='Ask procurement'
-            else: item.update(why='Evidence changed. Refresh the recommendation.')
+            elif not job.get('internal_assignment') and (case.get('proposal') or case.get('draft')):
+                # Preserve fresh deterministic internal_assignment reasons (e.g. conflicting POs) instead of overwriting with stale-cache notice.
+                item.update(why='Evidence changed. Refresh the recommendation.')
         if route:
             item.update(mine=route==actor,owner='AP' if route=='AP executive' else route)
             if route=='Waiting': item.update(bucket='Waiting',waiting=True,action='Check response')

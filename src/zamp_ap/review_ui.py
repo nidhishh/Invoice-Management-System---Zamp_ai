@@ -89,17 +89,56 @@ def amount_summary(run):
 def reading_issues(run):
     labels = {'rate':'unit rate','basis':'tax basis','percent':'GST rate',
               'gross':'amount','qty':'quantity','identity':'supplier ID'}
+    # Suppress secondary "Line N tax basis" cascades whenever Line N already failed an arithmetic check.
+    math_bad_lines = {
+        c['name'].split()[1] for c in run.get('checks', [])
+        if not c.get('ok') and c['name'].startswith('Line ')
+        and (c['name'].endswith('Taxable value and GST') or c['name'].endswith('Extension'))
+    }
     issues = []
     for check in run.get('checks', []):
         if check['ok'] or not check['name'].startswith('Reading'):
             continue
         key = check['name'].split()[-1]
         line, _, field = key.rpartition('.')
+        if line and field == 'basis' and line in math_bad_lines:
+            continue
         label = labels.get(field,field)
         if line and field=='gross' and run['evidence'][key].get('amount_kind')=='taxable':
             label = 'taxable amount'
         issues.append(f'Line {line} {label}' if line else label.capitalize())
     return issues
+
+
+def diagnostic_issues(run):
+    """Build plain-English root-cause messages for Buyer GSTIN, line math, subtotal, and reading checks."""
+    ev = run.get('evidence', {})
+    checks = run.get('checks', [])
+    items = []
+    for c in checks:
+        if c.get('ok'):
+            continue
+        name = c['name']
+        if name == 'Buyer':
+            buyer_val = ev.get('buyer', {}).get('value') or 'missing'
+            items.append(f'Buyer GSTIN ({buyer_val}) did not match any purchase order for this supplier.')
+        elif name.startswith('Line ') and (name.endswith('Taxable value and GST') or name.endswith('Extension')):
+            ln = name.split()[1]
+            q = ev.get(f'{ln}.qty', {}).get('value') or '?'
+            rt = ev.get(f'{ln}.rate', {}).get('value') or '?'
+            amt = ev.get(f'{ln}.gross', {}).get('value') or '?'
+            msg = f'Line {ln} math mismatch ({q} \u00d7 {rt} vs printed {amt}).'
+            if msg not in items:
+                items.append(msg)
+        elif name in ('Invoice net', 'Invoice gross') and c.get('ok') is False:
+            label = 'Subtotal' if name == 'Invoice net' else 'Invoice total'
+            items.append(f'{label} mismatch \u2014 {c["detail"]}.')
+    for c in checks:
+        if c['name'] == 'GST components' and c.get('ok') is False and not any('mismatch' in x for x in items):
+            items.append(f'GST summary mismatch \u2014 {c["detail"]}.')
+    for issue in reading_issues(run):
+        items.append(f'Verify {issue.lower()} against the PDF.')
+    return items
 
 
 def shortages(run):

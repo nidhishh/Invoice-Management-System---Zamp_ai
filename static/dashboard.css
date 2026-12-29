@@ -53,7 +53,22 @@ aside nav a.current,aside nav a:hover,aside .profile b{background:#294273;color:
 .priority-slip[hidden],#history [hidden]{display:none!important}
 #history .scroll{overflow-x:auto}
 
-.quick .quick-title{background:#204cdb;margin:-24px -24px 0;padding:19px 24px;border-bottom:2px dashed #acc3ff}
+.quick .quick-title{background:#204cdb;margin:-24px -24px 0;padding:16px 24px;border-bottom:2px dashed #acc3ff}
 .quick .quick-title h2,.quick .quick-title button{color:white}
-.quick summary{color:#204cdb;font-weight:600;cursor:pointer}
+.quick summary{color:#204cdb;font-weight:600;cursor:pointer;font-size:13px}
 .quick details{max-width:100%;min-width:0}
+/* Compact line table and net-payable summary inside the Quick-Approve modal. */
+.quick-sub{display:flex;flex-direction:column;gap:2px}
+.quick-sub small{color:#52637c;font-size:12px}
+.quick-lines{max-height:240px;overflow-y:auto;border:1px solid #e2e8f2;border-radius:9px}
+.quick-lines table{width:100%;font-size:13px;font-variant-numeric:tabular-nums;border-collapse:collapse}
+.quick-lines th{background:#f6f8fc;color:#4a5d7a;font-size:11px;text-transform:uppercase;letter-spacing:.03em;padding:7px 10px;text-align:left;position:sticky;top:0}
+.quick-lines td{padding:7px 10px;border-top:1px solid #edf1f7;vertical-align:middle}
+.quick-lines td small{display:block;color:#5a6d8a;font-size:11px}
+.quick-lines .num{text-align:right;white-space:nowrap}
+.quick-summary{background:#f6f9fd;border:1px solid #dee6f1;border-radius:9px;padding:10px 12px;display:flex;flex-direction:column;gap:5px;font-size:13px;font-variant-numeric:tabular-nums}
+.quick-summary>div{display:flex;justify-content:space-between;gap:12px;color:#394c6b}
+.quick-summary .deduct{color:#067056;font-weight:600}
+.quick-summary .quick-net{border-top:1px solid #d5e0ef;padding-top:6px;margin-top:2px;color:#102140;font-size:14px}
+.quick-actions{margin-top:4px;gap:12px;flex-wrap:wrap}
+.quick-note{color:#5a6d8a;font-size:12px;text-align:right}

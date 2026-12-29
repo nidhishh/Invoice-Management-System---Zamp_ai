@@ -42,6 +42,7 @@
 <div class="invoice-meta">{{title}}{% if e.date.verified %} &middot; {{review_ui.invoice_date(e.date.value)}}{% endif %}{% if e.identity and e.identity.verified %} &middot; {{e.identity.value}}{% endif %}</div>
 </div>
 {% set reading_issues=review_ui.reading_issues(r) %}
+{% set diag_issues=review_ui.diagnostic_issues(r) %}
 {% set short_receipts=review_ui.shortages(r) %}
 {% set failed=findings|map(attribute='name')|list %}
 {% set source_missing='Procurement sync' in failed %}
@@ -90,9 +91,9 @@
 <h3>Supplier could not be matched</h3>
 <p>Compare {{e.supplier.value or 'the printed name'}} and {{e.identity.value or 'the supplier ID'}} with the vendor register.</p>
 {% elif r.round_review and not r.round_verified %}<h3>Verify the round-off</h3><p>{{r.round_review.claim}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Limit &plusmn;&#8377;1</p>
-{% elif reading_issues and task.target=='AP' %}
+{% elif diag_issues and task.target=='AP' %}
 <h3>Check the printed values</h3>
-<p>{{reading_issues|join(' / ')}}</p>
+<ul class="issue-list">{% for msg in diag_issues %}<li>{{msg}}</li>{% endfor %}</ul>
 {% if case.mode and 'incomplete' in case.mode %}<p>Automatic investigation stopped before completing these checks.</p>{% endif %}
 {% else %}<h3>{{task.action}}</h3><p>{{task.why}}</p>{% endif %}
 </div></div>
