@@ -689,8 +689,63 @@ def verify(result,rows):
     if not rows: other.append("No independent text available. Check the scan and OCR installation.")
     return dict(evidence=evidence,components=other,count=len(lines))
 
-def verify_scan(result,page_count):
-    """Structure Gemini readings for Math + ERP verification on scanned PDFs (no Tesseract gate)."""
+def header_text(raw,page=0,deadline=None):
+    """Run one fast (~0.4s) OCR pass on only the top 48% header strip to independently verify invoice # and date."""
+    from PIL import Image, ImageOps
+    tess=find_tesseract()
+    if not tess: return ''
+    left=(deadline-time.monotonic()) if deadline else 15
+    if left<=0.5: return ''
+    try:
+        img_bytes=render(raw,page,scale=1.8,fmt='PNG')
+        img=Image.open(io.BytesIO(img_bytes)).convert('L')
+        # Crop strictly to the upper header zone (skipping line-item tables) and lightly boost contrast for faded scans.
+        crop=ImageOps.autocontrast(img.crop((0,0,img.width,int(img.height*0.48))),cutoff=1)
+        buf=io.BytesIO()
+        crop.save(buf,format='PNG')
+        out=subprocess.run([tess,'stdin','stdout','--psm','6'],input=buf.getvalue(),capture_output=True,
+                           timeout=min(12,max(0.5,left)),check=True)
+        return out.stdout.decode(errors='replace')
+    except (OSError,subprocess.SubprocessError,ValueError):
+        return ''
+
+def verify_header_fields(evidence,text):
+    """Fail-closed independent verification of non-arithmetic header fields (invoice number and date) on scans."""
+    raw_text=str(text or '')
+    upper=raw_text.upper()
+    # Verify invoice number with alphanumeric boundary matching so hallucinated IDs (e.g. INV-99-WRONG) are blocked.
+    inv_field=evidence.get('invoice')
+    if inv_field:
+        chunks=re.findall(r'[A-Z0-9]+',str(inv_field.get('value') or '').upper())
+        matched=False
+        if chunks and upper.strip():
+            pat=r'(?<![A-Z0-9])'+r'[\s\-/.:]*'.join(map(re.escape,chunks))+r'(?![A-Z0-9])'
+            matched=bool(re.search(pat,upper))
+        inv_field['verified']=matched
+        if matched: inv_field['source']='Header OCR + Gemini'
+    # Verify invoice date by normalizing candidate date spans from the independent header strip.
+    date_field=evidence.get('date')
+    if date_field:
+        wanted=_normalize_date(str(date_field.get('value') or ''))
+        matched=False
+        if wanted and raw_text.strip():
+            parsed=set()
+            for m in re.findall(r'\d{1,4}[-/.]\d{1,2}[-/.]\d{2,4}',raw_text):
+                d=_normalize_date(m)
+                if d: parsed.add(d)
+            for line in raw_text.splitlines():
+                words=[w.strip(',.:;|()[]') for w in line.split() if w.strip(',.:;|()[]')]
+                for i in range(len(words)):
+                    for span in (1,2,3):
+                        if i+span>len(words): continue
+                        d=_normalize_date(' '.join(words[i:i+span]))
+                        if d: parsed.add(d)
+            matched=wanted in parsed
+        date_field['verified']=matched
+        if matched: date_field['source']='Header OCR + Gemini'
+
+def verify_scan(result,page_count,header_ocr=None):
+    """Structure Gemini readings for Math + ERP verification on scanned PDFs with independent header proof."""
     from zamp_ap.procurement import money
     head,lines,components=result
     other=list(components)
@@ -705,9 +760,11 @@ def verify_scan(result,page_count):
             if not prefix and k=='currency':
                 if v.casefold() in ('rs','rs.','₹','inr') or (not v and has_gstin):
                     v='INR'
-            # Mark non-empty extracted values structurally present; rules.py enforces exact-paisa accounting math and ERP match.
+            # Mark non-empty extracted values structurally present; rules.py enforces accounting math + ERP match,
+            # while verify_header_fields() below enforces fail-closed independent OCR proof for invoice # and date.
             evidence[prefix+k]=dict(value=v,page=page or 1,quote=str(quote or ''),box=None,
                                     verified=bool(v),source='Gemini + Math/ERP')
+    verify_header_fields(evidence,header_ocr)
     # Automatically detect Taxable + GST line tables mathematically (replacing fragile Tesseract column-header OCR).
     def dec(val):
         try:

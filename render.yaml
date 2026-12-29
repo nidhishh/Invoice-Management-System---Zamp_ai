@@ -21,8 +21,13 @@ services:
       # Single AP workspace account approves all Ready invoices (AP_MANAGER_TOKEN & cap removed).
       - key: AP_REQUIRE_HUMAN_APPROVAL
         value: "1"
+      # Keep Gemini AI extraction enabled in blueprint deploys; key stays secret in Render dashboard (sync: false).
       - key: OCR_ONLY
-        value: "1"
+        value: "0"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: "gemini-3.5-flash-lite"
       - key: OMP_THREAD_LIMIT
         value: "1"
 databases:

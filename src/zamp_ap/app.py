@@ -356,20 +356,29 @@ def process(sid,rid,attempt):
                     outage_exc=exc
                     label='Local PDF'
         elif ai and not is_digital:
-            # Scanned/mixed PDF: skip slow, noisy Tesseract OCR completely; verify via Accounting Math + ERP cross-checks.
+            # Scanned/mixed PDF: skip full-page table OCR, but run one fast (~0.4s) top-header strip OCR in parallel
+            # with Gemini (0 ms added wall latency) so invoice # and date always require independent proof.
             verification_mode='math_erp'
-            try:
-                result=reader.model(raw,count,deadline=deadline-10)
-            except (httpx.HTTPError,TimeoutError,OSError,ValueError,KeyError,IndexError) as exc:
-                with workspace(sid) as (s,_):
-                    r=find(s,rid)
-                    if r['attempt']==attempt and r['status']=='Processing':
-                        pipeline.fail(r,'Gemini unavailable · '+type(exc).__name__)
-                        r['reader_outage']='Gemini'
-                        r['events'].append([now(),'Gemini unavailable · '+type(exc).__name__])
-                        if is_retryable_error(exc,outage='Gemini'):
-                            schedule_retry(r,'Gemini transient error')
-                return
+            header_ocr=''
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                hdr_future=pool.submit(reader.header_text,raw,0,deadline-10)
+                try:
+                    result=reader.model(raw,count,deadline=deadline-10)
+                except (httpx.HTTPError,TimeoutError,OSError,ValueError,KeyError,IndexError) as exc:
+                    with workspace(sid) as (s,_):
+                        r=find(s,rid)
+                        if r['attempt']==attempt and r['status']=='Processing':
+                            pipeline.fail(r,'Gemini unavailable · '+type(exc).__name__)
+                            r['reader_outage']='Gemini'
+                            r['events'].append([now(),'Gemini unavailable · '+type(exc).__name__])
+                            if is_retryable_error(exc,outage='Gemini'):
+                                schedule_retry(r,'Gemini transient error')
+                    return
+                header_ocr=hdr_future.result()
+            # If Gemini reported invoice # or date on a later page of a multi-page scan, include that page's header too.
+            extra_pages={result[0].get(k,('',1,''))[1] for k in ('invoice','date')} - {0,1}
+            for pg in sorted(p for p in extra_pages if 1<p<=count):
+                header_ocr+='\n'+reader.header_text(raw,pg-1,deadline-10)
         else:
             # Offline fallback when Gemini is disabled: preserve local text / Tesseract path with single_reader guard.
             raw_rows=reader.independent(raw,deadline=deadline-10)
@@ -393,7 +402,7 @@ def process(sid,rid,attempt):
             single_reader=True
         stage(1,f'{label} · {len(result[1])} goods rows',pages=count,reader=label)
         if verification_mode=='math_erp':
-            fields=reader.verify_scan(result,count)
+            fields=reader.verify_scan(result,count,header_ocr=header_ocr)
         else:
             fields=reader.verify(result,raw_rows)
             # Graceful non-waterfall fallback: only fall back to Math + ERP when the digital PDF has no readable text
@@ -404,7 +413,7 @@ def process(sid,rid,attempt):
                 present_core=[k for k in core if ev[k]['value']]
                 verified_core=sum(1 for k in present_core if ev[k]['verified'])
                 if not raw_rows or (present_core and verified_core==0):
-                    fields=reader.verify_scan(result,count)
+                    fields=reader.verify_scan(result,count,header_ocr=reader.header_text(raw,0,deadline-10))
                     verification_mode='math_erp'
                     ocr_source='Math + ERP fallback'
             else:

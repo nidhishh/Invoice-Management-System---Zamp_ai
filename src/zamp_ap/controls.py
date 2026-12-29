@@ -6,18 +6,22 @@ from zamp_ap.procurement import money, normalize
 
 
 def obligation(lines):
-    """Sum split rows and ignore presentation order, document ID and issue date."""
+    """Sum split rows and ignore presentation order, document ID, issue date and billed total.
+
+    Excluding total prevents a ₹1 tweak within price tolerance from bypassing renumbered duplicate detection.
+    """
     quantities = defaultdict(Decimal)
     for row in lines:
         key = (row['po_id'], row['line_id'], row['receipt_id'], row['receipt_line_id'])
         quantities[key] += Decimal(row['qty'])
-    total = sum(money(row['gross']) for row in lines)
-    return lines[0]['vendor_id'], total, tuple(sorted(quantities.items()))
+    return lines[0]['vendor_id'], tuple(sorted(quantities.items()))
 
 
 def details(lines, run=None):
     first = lines[0]
-    _, total, quantities = obligation(lines)
+    _, quantities = obligation(lines)
+    # Keep total in display metadata so AP can compare both billed amounts side-by-side.
+    total = sum(money(row['gross']) for row in lines)
     return {
         'id': run['id'] if run else None,
         'claim': first['claim_id'],
@@ -60,7 +64,7 @@ def check_renumbered(state, pending):
             if not run.get('duplicate_matches'):
                 continue
             invoices = ', '.join(entry['other']['invoice'] for entry in run['duplicate_matches'])
-            reason = f'Same supplier, billed amount and order and receipt lines as {invoices}. Confirm a separate purchase or reject this claim.'
+            reason = f'Same supplier, order and receipt lines and quantities as {invoices}. Confirm a separate purchase or reject this claim.'
             run['control_hold'] = dict(name='Possible duplicate', detail=reason)
             run['status'] = 'Needs review'
             run['verified_overcharge'] = None
