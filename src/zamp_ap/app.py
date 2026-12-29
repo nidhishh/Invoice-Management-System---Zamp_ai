@@ -652,7 +652,12 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             value=f.get('value','').strip()
             page=int(f['page']) if f.get('page','').isdigit() else 0
             require(0<page<=r['pages'] and 0<len(value)<=256 and f.get('confirmed'),'Check the source page and confirm the printed value')
-            revision['evidence'][field]=dict(value=value,verified=True,page=page,quote='Reviewer transcription',box=None)
+            # Preserve taxable-column metadata (amount_kind, line_taxes, tax_source) when a
+            # reviewer verifies a field so GST reconciliation still runs on taxable lines.
+            prior_field=r['evidence'][field]
+            updated={k:prior_field[k] for k in ('amount_kind','line_taxes','tax_source') if k in prior_field}
+            updated.update(value=value,verified=True,page=page,quote='Reviewer transcription',box=None)
+            revision['evidence'][field]=updated
             revision['events'].append([now(),f"{reviewer} corrected {field} from {r['evidence'][field]['value']} to {value} on page {page} · {reason}"])
             r.update(status='Superseded',child=new)
             s['runs'][new]=revision

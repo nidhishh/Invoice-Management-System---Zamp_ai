@@ -79,3 +79,63 @@ class TaxableValues(unittest.TestCase):
         run['components']=['IGST 7200 (page 2)']
         rules.refresh(state)
         self.assertEqual(run['status'],'Needs review')
+
+    def test_unverified_excl_basis_clears_when_taxable_math_reconciles(self):
+        # Live models often output basis='excl' on GST tables that never print the literal word 'excl'.
+        # Verified Qty*Rate == Taxable + GST columns must prove 'excl' while still blocking 'incl' or bad math.
+        for split in (True, False):
+            state, run = self.make(split)
+            for i in (1, 2):
+                run['evidence'][f'{i}.basis'].update(value='excl', verified=False)
+            rules.refresh(state)
+            self.assertEqual(run['status'], 'Ready')
+            self.assertEqual(run['due_paise'], 4720000)
+        # Ensure mismatched taxable math still fails even when basis='excl'.
+        state, run = self.make(True)
+        run['evidence']['1.basis'].update(value='excl', verified=False)
+        run['evidence']['1.gross']['value'] = '29999'
+        rules.refresh(state)
+        self.assertEqual(run['status'], 'Needs review')
+
+    def test_manual_correction_preserves_taxable_metadata(self):
+        # Verifying a line's taxable gross via /claims/{rid}/corrections must keep amount_kind & line_taxes.
+        from fastapi.testclient import TestClient
+        from tests import test_flow
+        from zamp_ap import app
+        from zamp_ap.storage import workspace
+
+        client = TestClient(app.app)
+        home = client.get('/')
+        csrf = test_flow.field(home, 'csrf')
+        sid = client.cookies.get('session')
+        state, run = self.make(True)
+        run['evidence']['1.gross']['verified'] = False
+        run['pages'] = 1
+        run['events'] = [[app.now(), 'PDF received']]
+        for row in run['ocr_rows']:
+            row.setdefault('box', None)
+        run.setdefault('name', 'bill.pdf')
+        run.setdefault('reader', 'Gemini')
+        run.setdefault('snapshot', 1)
+        rules.refresh(state)
+        self.assertEqual(run['status'], 'Needs review')
+        # Inject run into the active test session workspace to exercise the real /corrections POST route.
+        import base64, json
+        payload = json.loads(base64.b64decode(sid.split('.')[0] + '==='))
+        space = payload['space']
+        with workspace(space) as (s, _):
+            s['data'] = state['data']
+            s['runs'][run['id']] = run
+            st = app.stamp(run)
+        res = client.post(
+            f"/claims/{run['id']}/corrections",
+            data=dict(csrf=csrf, key=app.uid(), stamp=st, field='1.gross',
+                      value='30000', page='1', reason='Verified printed taxable value', confirmed='on'),
+        )
+        self.assertEqual(res.status_code, 200)
+        new_id = res.url.path.split('/')[-1]
+        with workspace(space) as (s, _):
+            rev = s['runs'][new_id]
+            self.assertEqual(rev['evidence']['1.gross'].get('amount_kind'), 'taxable')
+            self.assertEqual(rev['evidence']['1.gross'].get('line_taxes'), {'CGST': '2700', 'SGST': '2700'})
+            self.assertEqual(rev['status'], 'Ready')

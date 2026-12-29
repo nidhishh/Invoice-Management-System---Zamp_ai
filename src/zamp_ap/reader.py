@@ -507,14 +507,44 @@ def locate(cells,value,k,centers):
                     spans.append([b[0],b[1],cells[end][1][2],cells[end][1][3]])
                     break
         elif k in numbers:
-            raw=normalized(text)
-            if not re.fullmatch(r'-?\d+(?:\.\d+)?',raw): continue
             if k!='percent' and '%' in text: continue
-            try:
-                if Decimal(raw)!=Decimal(value): continue
-            except ArithmeticError: continue
-            if k in centers and min(centers,key=lambda c:abs(centers[c]-mid(b)))!=k: continue
-            spans.append(b)
+            # Strip table-border pipes/brackets before testing single or comma-split OCR numeric tokens.
+            clean_cell=text.strip('|[]')
+            stripped=re.sub(r'^(?:INR|USD|₹|\$|Rs\.?)\s*','',clean_cell,flags=re.I).rstrip('%')
+            matched_box=None
+            # Match a complete single cell (including Indian lakh comma-space like "1,76, 766.00"),
+            # but never treat a trailing-comma fragment like "1,76," as a finished number.
+            if not clean_cell.endswith(',') and re.fullmatch(r'-?(?:\d+(?:\.\d+)?|\d{1,3}(?:,\s?\d{2,3})*,\s?\d{3}(?:\.\d+)?)',stripped):
+                raw=re.sub(r',\s?','',stripped)
+                try:
+                    if Decimal(raw)==Decimal(value):
+                        if not (k in centers and min(centers,key=lambda c:abs(centers[c]-mid(b)))!=k):
+                            matched_box=b
+                except ArithmeticError: pass
+            elif k!='percent' and clean_cell.endswith(','):
+                # Reassemble Indian lakh/thousands amounts split across adjacent OCR word boxes
+                # after a comma (e.g. "1,76," + "766.00") only when tight and strictly comma-grouped.
+                parts=[clean_cell]
+                prev_box=b
+                for next_text,next_box in cells[j+1:j+4]:
+                    if not -0.005 <= next_box[0]-prev_box[2] <= 0.03: break
+                    part=next_text.strip('|[]')
+                    parts.append(part)
+                    prev_box=next_box
+                    joined=re.sub(r'^(?:INR|USD|₹|\$|Rs\.?)\s*','', ''.join(parts), flags=re.I)
+                    if re.fullmatch(r'-?\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d{1,2})?',joined):
+                        union=[b[0],min(b[1],prev_box[1]),prev_box[2],max(b[3],prev_box[3])]
+                        if k in centers and min(centers,key=lambda c:abs(centers[c]-mid(union)))!=k:
+                            break
+                        try:
+                            if Decimal(joined.replace(',',''))==Decimal(value):
+                                matched_box=union
+                                break
+                        except ArithmeticError:
+                            break
+                    if not part.endswith(','): break
+            if matched_box:
+                spans.append(matched_box)
         else:
             # Skip punctuation-only cells (e.g. "|") so a leading separator never double-counts a span.
             if not tokens(text): continue
@@ -550,13 +580,19 @@ def taxable_evidence(item,cells,centers):
     taxes=set(centers)&{'IGST','CGST','SGST'}
     if not taxes or not item['verified']: return
     item.update(amount_kind='taxable',line_taxes={})
-    found={}
+    # Group numeric OCR tokens by their nearest GST column so comma-split tokens
+    # like ["15,", "908.94"] can reassemble cleanly without merging unrelated cells.
+    grouped={}
     for text,box in cells:
         column=min(centers,key=lambda k:abs(centers[k]-mid(box)))
         if column not in taxes or not re.search(r'\d',text): continue
-        value=normalized(text.strip('|'))
-        if column in found or not re.fullmatch(r'\d+\.\d{2}',value): return
-        found[column]=value
+        grouped.setdefault(column,[]).append(text.strip('|[]'))
+    found={}
+    for column,parts in grouped.items():
+        if len(parts)>1 and not all(p.endswith(',') for p in parts[:-1]): return
+        joined=re.sub(r'^(?:INR|USD|₹|\$|Rs\.?)\s*','', ''.join(parts), flags=re.I)
+        if not re.fullmatch(r'(?:\d+|\d{1,3}(?:,\d{2,3})*,\d{3})\.\d{2}',joined): return
+        found[column]=joined.replace(',','')
     if found.keys()==taxes: item['line_taxes']=found
 
 def verify(result,rows):

@@ -184,6 +184,14 @@ document.addEventListener('change', e=>{
   if (e.target.matches('select[name=field]')) {
     const source = all('[data-locate][data-box]').find(f=>f.dataset.locate===e.target.value);
     if (source) focusField(source);
+    // Prefill the current OCR reading and clarify expected syntax for tax basis fields.
+    const form = e.target.closest('form');
+    const opt = e.target.selectedOptions[0];
+    const input = form && $('input[name=value]', form);
+    if (input && opt) {
+      input.value = opt.dataset.current || '';
+      input.placeholder = e.target.value.endsWith('.basis') ? 'excl or incl' : 'Printed value';
+    }
   }
 });
 document.addEventListener('click',e=>{
@@ -202,6 +210,25 @@ document.addEventListener('click',e=>{
   }
   if (d.switch) return openDoc(d.switch,d.target);
   if (b.matches('[data-upload]')) fileInput.click();
+  // Delegate "Verify readings" on document so it still works after poll() replaces #main post-Processing.
+  if (b.matches('[data-verify-fields]')) {
+    const more = $('#more');
+    const panel = $('#evidence');
+    if (more) more.open = true;
+    if (panel) {
+      panel.open = true;
+      panel.querySelector('[data-tab="2"]')?.click();
+      const field = panel.querySelector('select[name="field"]');
+      if (field) {
+        const first = field.querySelector('option[data-verified="False"]');
+        if (first) field.value = first.value;
+        field.dispatchEvent(new Event('change', {bubbles:true}));
+        field.focus();
+      }
+      panel.scrollIntoView({block:'start'});
+    }
+    return;
+  }
   if (d.demo) start(null,d.demo);
   if (d.filter) {
     filter=d.filter;
@@ -359,17 +386,3 @@ if (document.body.dataset.page === 'queue') {
     try { sessionStorage.setItem(alertKey, connectionAlert.textContent); } catch {}
   });
 }
-$('[data-verify-fields]')?.addEventListener('click', () => {
-  $('#more').open = true;
-  const panel = $('#evidence');
-  panel.open = true;
-  panel.querySelector('[data-tab="2"]').click();
-  const field = panel.querySelector('select[name="field"]');
-  if (field) {
-    const first = field.querySelector('option[data-verified="False"]');
-    if (first) field.value = first.value;
-    field.dispatchEvent(new Event('change', {bubbles:true}));
-    field.focus();
-  }
-  panel.scrollIntoView({block:'start'});
-});

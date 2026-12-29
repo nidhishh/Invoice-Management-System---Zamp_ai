@@ -136,7 +136,11 @@ def review(state,r,now,advance=None):
     for i in range(1,r['count']+1):
         item=e[f'{i}.gross']
         if item.get('amount_kind')!='taxable': continue
-        basis=read(f'{i}.basis') if e[f'{i}.basis']['value'] else 'excl'
+        # On independently verified Taxable + GST tables, accept blank or unverified 'excl'
+        # basis only when Qty * Rate == Taxable and every line GST column reconciles to the paisa.
+        # Unverified 'incl' (or any other value) still requires explicit verification.
+        raw_basis=str(e[f'{i}.basis']['value'] or '').strip().lower()
+        basis='excl' if (not e[f'{i}.basis']['verified'] and raw_basis in ('','excl')) else read(f'{i}.basis')
         values=[read(f'{i}.{k}') for k in ('qty','rate','percent','gross')]
         gross=taxable_gross(*values,basis,item.get('line_taxes'),summary)
         taxable[i]=(basis,gross)
@@ -146,7 +150,9 @@ def review(state,r,now,advance=None):
     derived=gst is not None and gst is not False and not e['tax']['value']
     for k,f in e.items():
         if k=='tax' and derived: continue
-        if k.endswith('.basis') and not f['value'] and taxable.get(int(k.split('.')[0]),(None,None))[1] is not None:
+        # Exempt N.basis from literal text grounding once Taxable + GST arithmetic proved 'excl'
+        # (whether the model left basis empty or returned 'excl'). Never exempt unverified 'incl'.
+        if k.endswith('.basis') and str(f['value'] or '').strip().lower() in ('','excl') and taxable.get(int(k.split('.')[0]),(None,None))[1] is not None:
             continue
         if read(k) is None and not (k.endswith(('.po','.receipt')) and not f['value']):
             check('Reading · '+k,None,f"Verify {f['value'] or 'missing value'} against the PDF")

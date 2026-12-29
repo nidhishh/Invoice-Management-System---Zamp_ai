@@ -30,3 +30,13 @@ class ReviewDisplay(unittest.TestCase):
         self.assertEqual(result[2][1], 'Draft prepared for Supplier')
         self.assertNotIn('private', str(result))
         self.assertEqual(invoice_date('2026-12-14'), '14 Dec 2026')
+
+    def test_verify_readings_uses_event_delegation_and_current_value_prefill(self):
+        # Verify readings button is injected after Processing finishes via poll(), so it must
+        # use document-level click delegation rather than a one-time top-level listener.
+        from pathlib import Path
+        js = Path('static/app.js').read_text(encoding='utf-8')
+        tpl = Path('templates/review.html').read_text(encoding='utf-8')
+        self.assertNotIn("$('[data-verify-fields]')?.addEventListener", js)
+        self.assertIn("b.matches('[data-verify-fields]')", js)
+        self.assertIn('data-current="{{e[k].value or \'\'}}"', tpl)

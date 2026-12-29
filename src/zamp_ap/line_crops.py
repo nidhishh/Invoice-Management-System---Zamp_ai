@@ -80,8 +80,10 @@ def _ocr(img, stride, xs, scale, tess, deadline):
 def _amount(text):
     # An isolated quote is a frequent speckle. Preserve every digit and sign.
     text = re.sub(r'^"\s+', '', text)
-    if re.fullmatch(r'(?:\d+|\d{1,3}(?:,\d{2,3})*,\d{3})\.\d{2}', text):
-        return text.replace(',', '')
+    # Allow a single OCR space strictly after a valid thousands/lakh comma (e.g. "1,76, 766.00")
+    # while still rejecting malformed spaces inside digit groups or around decimals.
+    if re.fullmatch(r'(?:\d+|\d{1,3}(?:,\s?\d{2,3})*,\s?\d{3})\.\d{2}', text):
+        return re.sub(r',\s?', '', text)
 
 
 def _apply(fields, rows, xs, ys, width, height):
