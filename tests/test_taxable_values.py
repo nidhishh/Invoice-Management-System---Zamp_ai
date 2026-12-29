@@ -55,7 +55,7 @@ class TaxableValues(unittest.TestCase):
     def test_unverified_or_conflicting_cells(self):
         for field, change in [
                 ('basis', dict(value='incl')), ('rate', dict(verified=False)),
-                ('gross', dict(value='29999')), ('gross', dict(line_taxes={})),
+                ('gross', dict(value='29999')),
                 ('gross', dict(line_taxes={'CGST':'2700','SGST':'2700'})),
                 ('gross', dict(line_taxes={'IGST':'5400.01'})),
                 ('gross', dict(line_taxes={'IGST':'5400:00'}))]:
@@ -64,6 +64,22 @@ class TaxableValues(unittest.TestCase):
                 run['evidence']['1.'+field].update(change)
                 rules.refresh(state)
                 self.assertEqual(run['status'], 'Needs review')
+
+    def test_missing_per_line_tax_cell_proven_by_verified_summary_gst(self):
+        # When scanner dust leaves a per-line tax cell empty ({}), verified Qty*Rate==Taxable
+        # plus exact-paisa invoice summary GST & Grand Total reconciliation proves the line.
+        for split in (True, False):
+            state, run = self.make(split)
+            run['evidence']['1.gross']['line_taxes'] = {}
+            rules.refresh(state)
+            self.assertEqual(run['status'], 'Ready')
+        # If the invoice-level GST summary is off by even 1 paisa, the invoice must still hold.
+        state, run = self.make(True)
+        run['evidence']['1.gross']['line_taxes'] = {}
+        run['components'] = ['CGST 3600.01 (page 1)', 'SGST 3600.01 (page 1)']
+        run['ocr_rows'] = [dict(page=1, text=t) for t in ['HSN Description Qty Rate Taxable GST% CGST SGST', 'CGST 3600.01', 'SGST 3600.01']]
+        rules.refresh(state)
+        self.assertEqual(run['status'], 'Needs review')
 
     def test_component_pages_and_rounding(self):
         for component, ready in [('Round Off: Rs. 0.31 (page 1)',True),

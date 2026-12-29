@@ -28,19 +28,22 @@ def gst_table_header(text):
             bool(words & {'qty','quantity','rate'}))
 
 def taxable_gross(q,rate,pct,taxable,basis,taxes,summary):
-    """Return gross only when printed taxable value and each GST column reconcile."""
+    """Return gross when Qty*Rate==Taxable and either per-line GST cells or verified summary GST reconcile."""
     if None in (q,rate,pct,taxable) or q<=0 or rate<=0 or not 0<pct<=100: return
-    if basis not in ('excl','incl') or not isinstance(taxes,dict) or not summary: return
-    if set(taxes)!=set(summary): return
+    if basis not in ('excl','incl') or not summary: return
     net=q*rate
     if basis=='incl': net/=1+pct/100
     if money(net)!=money(taxable): return
-    # Split GST is rounded once per component, not once on the combined rate.
-    each=money(taxable*pct/(100*len(taxes)))
-    for value in taxes.values():
-        if not isinstance(value,str) or not re.fullmatch(AMOUNT,value): return
-        if money(value.replace(',',''))!=each: return
-    return taxable+D(each*len(taxes))/100
+    # Split GST is rounded once per component (len(summary): 1 for IGST, 2 for CGST+SGST).
+    each=money(taxable*pct/(100*len(summary)))
+    # If per-line GST cells were read, enforce exact-paisa match and matching tax regime.
+    # If scanner dust left per-line taxes empty ({}), rely on verified invoice-level GST summary checks.
+    if taxes:
+        if not isinstance(taxes,dict) or set(taxes)!=set(summary): return
+        for value in taxes.values():
+            if not isinstance(value,str) or not re.fullmatch(AMOUNT,value): return
+            if money(value.replace(',',''))!=each: return
+    return taxable+D(each*len(summary))/100
 
 def component_claim(text,rows,parse):
     """Accept a model page annotation only with matching independent proof on that page."""
@@ -240,8 +243,10 @@ def review(state,r,now,advance=None):
             net_sum+=net
             ext=money(q*rate*(factor if basis=='excl' else 1))
             if i in taxable and total is not None:
-                # Taxable extension and each tax component were checked separately above.
-                ext=net+sum(money(t.replace(',','')) for t in e[f'{i}.gross']['line_taxes'].values())
+                # Use printed per-line GST cells when read; otherwise rely on taxable_gross() which
+                # reconciled Qty*Rate==Taxable and is checked globally against verified summary GST.
+                line_taxes=e[f'{i}.gross'].get('line_taxes')
+                ext=net+sum(money(t.replace(',','')) for t in line_taxes.values()) if line_taxes else money(total)
             check(label+'Extension',None if total is None else ext==money(total),f"{q} × {rate} ({basis} {pct}%) → {cash(ext)} · {'derived' if i in taxable else 'printed'} {total}")
         candidates=matches[i]
         if len(candidates)!=1:

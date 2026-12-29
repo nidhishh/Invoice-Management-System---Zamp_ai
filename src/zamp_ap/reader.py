@@ -567,9 +567,13 @@ def taxable_columns(cells):
             labels[name]=mid(box)
     taxes=set(labels)&{'igst','cgst','sgst'}
     if taxes not in ({'igst'},{'sgst','cgst'}): return {}
-    if not {'rate','taxable','gst%'}<=labels.keys(): return {}
-    if not labels['rate']<labels['taxable']<labels['gst%']<min(labels[t] for t in taxes): return {}
-    centers={'gross':labels['taxable'],'rate':labels['rate'],'percent':labels['gst%']}
+    # Recognize a Taxable + GST table even if Pass-1 OCR missed the small 'GST%' header word,
+    # while still requiring Rate < Taxable < GST columns in strict left-to-right order.
+    if not {'rate','taxable'}<=labels.keys(): return {}
+    if not labels['rate']<labels['taxable']<min(labels[t] for t in taxes): return {}
+    if 'gst%' in labels and not labels['taxable']<labels['gst%']<min(labels[t] for t in taxes): return {}
+    centers={'gross':labels['taxable'],'rate':labels['rate']}
+    if 'gst%' in labels: centers['percent']=labels['gst%']
     if 'unit' in labels: centers['unit']=labels['unit']
     for t in sorted(taxes): centers[t.upper()]=labels[t]
     for q in ('qty','quantity'):
