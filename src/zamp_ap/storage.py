@@ -44,3 +44,8 @@ def document(sid,digest):
     with transaction() as q:
         return bytes(q("SELECT pdf FROM documents WHERE space=? AND hash=?",sid,digest).fetchone()[0])
 
+def list_spaces():
+    """Return all workspace IDs so background retry/recovery covers both Central and Demo spaces."""
+    with transaction() as q:
+        return [row[0] for row in q("SELECT id FROM spaces").fetchall()]
+

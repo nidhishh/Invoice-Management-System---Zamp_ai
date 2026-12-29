@@ -30,6 +30,8 @@ def amount_summary(run):
     if not currency.get('verified') and candidates and all(v.startswith('$') for v in candidates):
         symbol = '$'
 
+    checks = {c['name']: c['ok'] for c in run.get('checks', [])}
+
     def reading(key, label):
         field = fields.get(key, {})
         value = str(field.get('value') or '').strip()
@@ -42,6 +44,10 @@ def amount_summary(run):
         except InvalidOperation:
             pass
         verified = field.get('verified') and currency.get('verified')
+        # In math_erp mode, surface failed accounting-equation checks directly on the summary cards.
+        math_check = {'net': 'Invoice net', 'tax': 'Invoice tax', 'gross': 'Invoice gross'}.get(key)
+        if verified and math_check and checks.get(math_check) is False:
+            return label, value, 'Check math'
         return label, value, 'Verified' if verified else 'Unverified'
 
     gross = reading('gross', 'Invoice total')
@@ -51,8 +57,7 @@ def amount_summary(run):
                 ('Net payable', f'\u20b9{run["due_paise"]/100:,.2f}', 'After advance')]
     rows = [reading('net','Before tax'), reading('tax','Tax')]
     parts = run.get('gst_summary_paise')
-    if parts and rows[1][2]=='Missing':
-        checks = {c['name']:c['ok'] for c in run['checks']}
+    if parts and (rows[1][2]=='Missing' or set(parts) != {'TAX'}):
         reconciled = checks.get('GST components') and checks.get('Invoice tax')
         rows[1] = (' + '.join(parts), f'\u20b9{sum(parts.values())/100:,.2f}',
                    'Verified' if reconciled else 'Check line amounts')
@@ -97,6 +102,11 @@ def reading_issues(run):
     return issues
 
 
+def shortages(run):
+    """Return failed Receipt or Order capacity checks so Short GRN / over-order always headlines the review banner."""
+    return [c for c in run.get('checks', []) if not c.get('ok') and c['name'].startswith(('Receipt ', 'Order '))]
+
+
 def comparison_lines(run):
     """Show comparable quantities only when the linked receipt and PO are known."""
     for index, line in enumerate(run.get('comparison', []), 1):
@@ -108,7 +118,11 @@ def comparison_lines(run):
             continue
         peak = max(ordered, received, billed, 1)
         unit = run.get('evidence', {}).get(f'{index}.unit', {})
+        # Compute shortfall against received and ordered quantities for inline row highlighting.
+        short_qty = billed - received if billed > received else Decimal(0)
+        over_po = billed - ordered if billed > ordered else Decimal(0)
         yield dict(line=line, peak=peak, unit=unit.get('value') if unit.get('verified') else None,
+                   short_qty=short_qty, over_po=over_po,
                    quantities=[
             ('Ordered', ordered), ('Received', received), ('Billed', billed)])
 

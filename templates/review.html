@@ -17,10 +17,11 @@
 {% if r.status=='Processing' %}<section class="card pad"><h2>Review in progress</h2><p id="progress" aria-live="polite">Reading the uploaded invoice…</p></section>
 {% elif r.status=='Failed' %}<section class="card pad">{% if r.reader_outage %}
 <h2>{{r.reader_outage}} unavailable</h2>
-<p>{{r.reader}} saved a provisional reading. Approval is on hold until verification succeeds.</p>
+{% if r.evidence %}<p>{{r.reader}} saved a provisional reading. Approval is on hold until verification succeeds.</p>
 <table><tbody>{% for name,field in r.evidence.items() if field.value %}<tr><th>{{name}}</th><td>{{field.value}}</td></tr>{% endfor %}</tbody></table>
 <details><summary>Preliminary checks</summary>{% for check in r.checks %}<p>{{check.name}} &middot; {{'Passed' if check.ok else 'Needs review'}}</p>{% endfor %}</details>
-{% else %}<h2>Reader failed</h2><p>{{r.events[-1][1]}}</p>{% endif %}<form class="mt-4" action="/claims/{{r.id}}/retry" method="post">{{hidden(r)}}<button class="primary">Retry reading</button></form></section>
+{% else %}<p>{{r.events[-1][1]}}</p>{% endif %}
+{% else %}<h2>Reader failed</h2><p>{{r.events[-1][1]}}</p>{% endif %}{% if r.next_retry_at %}<p class="retry-note">Automatic retry {{r.auto_retries}} of 3 is scheduled shortly — or trigger it immediately below.</p>{% endif %}<form class="mt-4" action="/claims/{{r.id}}/retry" method="post">{{hidden(r)}}<button class="primary">{{'Retry now' if r.next_retry_at else 'Retry reading'}}</button></form></section>
 {% else %}
 
 {% set case=task.get('case',{}) %}
@@ -41,9 +42,10 @@
 <div class="invoice-meta">{{title}}{% if e.date.verified %} &middot; {{review_ui.invoice_date(e.date.value)}}{% endif %}{% if e.identity and e.identity.verified %} &middot; {{e.identity.value}}{% endif %}</div>
 </div>
 {% set reading_issues=review_ui.reading_issues(r) %}
+{% set short_receipts=review_ui.shortages(r) %}
 {% set failed=findings|map(attribute='name')|list %}
 {% set source_missing='Procurement sync' in failed %}
-{% set supplier_missing='Supplier' in failed and not r.internal_assignment %}
+{% set supplier_missing='Supplier' in failed and not r.internal_assignment and r.vendor_status!='suspended' %}
 <div class="invoice-totals">
 {% for label,value,state in review_ui.amount_summary(r) %}
 <div><small>{{label}}</small><strong>{{value}}</strong>
@@ -54,33 +56,40 @@
 {{icon('shield-check' if r.status in ('Ready','Approved') and not r.competition else 'circle-alert',23)}}
 <div>
 {% if active %}<div class="review-owner"><span>{{'Waiting' if task.waiting else 'Approval' if r.status=='Ready' else 'Review required'}}</span><span>Owner &middot; {{task.owner}}</span></div>{% endif %}
+{# Order review banner strictly by business severity: real AP blockers (Duplicate, Suspended, Overcharge, Short GRN, Ambiguous PO) always lead. #}
 {% if r.decision %}<h3>{{r.status}} by {{r.decision.actor}}</h3><p>{{r.decision.reason or 'No payment was sent.'}}</p>
 {% elif task.waiting %}<h3>Waiting for {{r.followup.to if r.followup else task.owner}}</h3><p>{{'Check the request or record a reply in Details.' if r.followup else 'This invoice is assigned to another reviewer.'}}</p>
 {% elif r.control_hold and r.status!='Duplicate blocked' %}<h3>{{r.control_hold.name}}</h3><p>{{r.control_hold.detail}}</p>
-{% elif r.status=='Needs review' and source_missing %}
-<h3>Procurement records unavailable</h3>
-<p>{{s.sync_error or 'Refresh the purchasing source or import a validated workbook.'}}</p>
-{% if supplier_missing %}<p>Supplier match pending &middot; {{e.supplier.value or 'Unknown supplier'}} &middot; {{e.identity.value or 'Supplier ID missing'}}</p>{% endif %}
-{% elif r.status=='Needs review' and supplier_missing %}
-<h3>Supplier could not be matched</h3>
-<p>Compare {{e.supplier.value or 'the printed name'}} and {{e.identity.value or 'the supplier ID'}} with the vendor register.</p>
-{% elif r.round_review and not r.round_verified %}<h3>Verify the round-off</h3><p>{{r.round_review.claim}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Limit &plusmn;&#8377;1</p>
+{% elif r.status=='Duplicate blocked' %}<h3>Duplicate blocked</h3><p>This invoice matches a previously approved claim.</p>
+{% for a in s.runs.values() if a.status=='Approved' and (a.hash==r.hash or a.claim in r.checks|map(attribute='detail')|join(' ')) %}<a class="link" href="/runs/{{a.id}}">View original approval</a>{% endfor %}
+{% elif r.status=='Superseded' %}<h3>Superseded</h3><p>See the next revision for the current readings.</p>
 {% elif r.status=='Ready' %}
 {% if r.competition %}<h3>Check the other claims first</h3><p>Together, these invoices exceed the remaining balance.</p>
 {% else %}<h3>{{'Within the allowed limits' if priced|selectattr('delta')|list else 'Order and receipt checks passed'}}</h3><p>
 {% if priced|length==1 and priced[0].delta==0 %}{% set row=priced[0] %}The supplier billed {{amount(row.net_rate)}} per unit before GST, exactly what {{row.po}} allows. Receipt {{row.receipt}} covers all {{row.qty}} units billed.
 {% elif priced|selectattr('delta')|list %}The prices fall within the allowed limits, and the receipts cover the quantities billed.
 {% else %}The quantities and prices match the orders and receipts. The amount due is {{cash(r.due_paise)}}.{% endif %}</p>{% endif %}
-{% elif r.status=='Duplicate blocked' %}<h3>Duplicate blocked</h3><p>This invoice matches a previously approved claim.</p>
-{% for a in s.runs.values() if a.status=='Approved' and (a.hash==r.hash or a.claim in r.checks|map(attribute='detail')|join(' ')) %}<a class="link" href="/runs/{{a.id}}">View original approval</a>{% endfor %}
-{% elif r.status=='Superseded' %}<h3>Superseded</h3><p>See the next revision for the current readings.</p>
+{% elif r.status=='Needs review' and source_missing %}
+<h3>Procurement records unavailable</h3>
+<p>{{s.sync_error or 'Refresh the purchasing source or import a validated workbook.'}}</p>
+{% if supplier_missing %}<p>Supplier match pending &middot; {{e.supplier.value or 'Unknown supplier'}} &middot; {{e.identity.value or 'Supplier ID missing'}}</p>{% endif %}
+{% elif r.status=='Needs review' and r.vendor_status=='suspended' %}
+<h3>Vendor is suspended</h3>
+<p>Vendor {{r.vendor}} ({{e.supplier.value}}) is suspended on hold. Confirm vendor status with Procurement before processing.</p>
 {% elif task.excess %}
 {% set higher=priced|selectattr('delta','gt',0)|list %}
 <h3>The supplier charged {{cash(task.excess)}} too much</h3>
 <p>{% if higher|length==1 %}{% set row=higher[0] %}Before GST, the supplier billed {{amount(row.net_rate)}} per unit instead of the agreed {{amount(row.po_rate)}}. Across {{row.qty}} units, that’s {{cash(task.risk)}} extra before GST and {{cash(task.excess)}} including GST.
 {% else %}Across {{higher|length}} items, the supplier charged {{cash(task.risk)}} more than the agreed prices before GST. Including GST, the difference is {{cash(task.excess)}}.{% endif %}</p>
+{% elif short_receipts %}
+<h3>Billed quantity exceeds goods receipt</h3>
+<p>{% for c in short_receipts %}{{c.name}}: {{c.detail}}{% if not loop.last %} &middot; {% endif %}{% endfor %}. Confirm the physical count with Receiving before paying.</p>
 {% elif link %}<h3>The invoice has no PO number</h3><p>Only {{link.po}} covers all {{link.qty}} units on this invoice. Receipt {{link.receipt}} shows {{link.available}} units received but not yet billed.</p>
 {% elif case.steps and case.steps|selectattr('tool','equalto','search_pos')|list and task.target=='Procurement' %}<h3>Confirm the purchase order</h3><p>{{case.reason}}</p>
+{% elif r.status=='Needs review' and supplier_missing %}
+<h3>Supplier could not be matched</h3>
+<p>Compare {{e.supplier.value or 'the printed name'}} and {{e.identity.value or 'the supplier ID'}} with the vendor register.</p>
+{% elif r.round_review and not r.round_verified %}<h3>Verify the round-off</h3><p>{{r.round_review.claim}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Limit &plusmn;&#8377;1</p>
 {% elif reading_issues and task.target=='AP' %}
 <h3>Check the printed values</h3>
 <p>{{reading_issues|join(' / ')}}</p>
@@ -96,7 +105,7 @@
 {% if lines %}<h3 class="match-title">Three-way match</h3><div class="scroll"><table class="match-summary"><thead><tr><th>Item / PO / Receipt</th><th>Ordered / Received / Billed</th><th>Net rate</th></tr></thead><tbody>
 {% for entry in lines %}{% set line=entry.line %}
 <tr><td><b>{{line.code}}</b><br><small>{{line.po}} &middot; {{line.receipt}}</small></td>
-<td>{{entry.quantities|map(attribute=1)|join(' / ')}} {{entry.unit or ''}}</td>
+<td>{{entry.quantities|map(attribute=1)|join(' / ')}} {{entry.unit or ''}}{% if entry.short_qty %}<br><small class="qty-short">Short by {{entry.short_qty}} {{entry.unit or ''}}</small>{% elif entry.over_po %}<br><small class="qty-short">Exceeds PO by {{entry.over_po}} {{entry.unit or ''}}</small>{% endif %}</td>
 <td>{% if line.delta is defined %}{{amount(line.net_rate)}}{% if line.delta %}<br><small>Agreed {{amount(line.po_rate)}}</small>{% endif %}{% elif line.rate %}{{line.rate}}<br><small>Printed rate &middot; net unverified</small>{% else %}Rate missing{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
 {% elif r.status=='Needs review' and r.records and not r.records.orders and not r.records.receipts %}
@@ -195,7 +204,7 @@
 {% for entry in actions %}<div class="event"><small>{{entry.time[:19]|replace('T',' ')}} UTC</small>{{entry.actor}} · {{entry.action}}</div>{% endfor %}</details>
 {% if r.case %}<details><summary>Last investigation · {{r.case.state}}</summary>{% for step in r.case.steps %}<p>{{step.tool|replace('_',' ')}} · {{step.found}}</p>{% endfor %}</details>{% endif %}
 {% if active %}{{badge(r.status)}}{% endif %}<h3>{{r.reader}} · Dataset v{{r.snapshot}}</h3>{% for t,msg in r.events %}<div class="event"><small>{{t[:10]}} · {{t[11:23]}} UTC</small>{{msg}}</div>{% endfor %}</div>
-<div hidden data-panel="4">{% if r.ocr_rows %}<div class="row pad"><h3>{{r.ocr_source}} · {{r.ocr_rows|length}} lines</h3><small>Click any row to highlight on PDF</small></div>{{ocr_table()}}{% else %}<div class="pad"><p>No OCR text was saved for this run.</p></div>{% endif %}</div></section></details>
+<div hidden data-panel="4">{% if r.ocr_rows %}<div class="row pad"><h3>{{r.ocr_source}} · {{r.ocr_rows|length}} lines</h3><small>Click any row to highlight on PDF</small></div>{{ocr_table()}}{% elif r.verification_mode=='math_erp' %}<div class="pad"><p>Verified via Gemini Vision + Accounting Math &amp; ERP Cross-Check (no Tesseract OCR required).</p></div>{% else %}<div class="pad"><p>No OCR text was saved for this run.</p></div>{% endif %}</div></section></details>
 </details>
 {% if active and not task.waiting and not r.requested and ((r.id in owned and (r.status!='Ready' or can_approve)) or (r.status=='Duplicate blocked' and actor=='AP executive')) %}{% for op in ['reject','approve'] if op=='reject' or r.status=='Ready' %}<dialog id="{{op}}"><form method="post" class="stack" action="/claims/{{r.id}}/{{op}}">{{hidden(r)}}
 <div class="row"><h2>{{'Approve invoice' if op=='approve' else 'Reject invoice'}} · {{title}}</h2><button type="button" data-close aria-label="Close">{{icon('x')}}</button></div>

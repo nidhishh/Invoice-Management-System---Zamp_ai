@@ -47,9 +47,11 @@ def reconcile(state,r,alloc,usage,check,cash):
         if item[0] in proposed: check('Advance evidence',False,'Repeated advance reference')
         proposed[item[0]]=item[1]
     r['advances']=[]
+    math_erp=r.get('verification_mode')=='math_erp'
     for k in sorted(set(printed)|set(proposed)|set(relevant)):
         amount=proposed.get(k,0)
-        if k not in relevant or printed.get(k)!=amount or amount<=0:
+        # In hybrid math_erp mode (no Tesseract OCR rows), validate proposed advance directly against the ERP register.
+        if k not in relevant or (not math_erp and printed.get(k)!=amount) or amount<=0:
             if k in relevant and free[k]==0 and k not in proposed and k not in printed: continue
             reason=f'{cash(free[k])} available. Verify the missing or conflicting deduction.' if k in relevant else 'No matching advance for these orders and supplier.'
             check('Advance '+k,False,reason)

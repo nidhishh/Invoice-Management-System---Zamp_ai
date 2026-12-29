@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import subprocess, httpx
-import hashlib, io, json, os, secrets, copy, re
-from datetime import datetime,timezone
+import hashlib, io, json, os, random, secrets, copy, re
+from datetime import datetime,timezone,timedelta
 from pathlib import Path
 from fastapi import FastAPI, Request, BackgroundTasks, HTTPException, Depends
 from fastapi.responses import RedirectResponse, Response, HTMLResponse
@@ -10,7 +10,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from jinja2 import Environment,FileSystemLoader,select_autoescape
 # Package-qualified imports and repo-root path constants for the src/ layout.
 from zamp_ap.paths import ENV_FILE, SECRET_FILE, STATIC_DIR, SAMPLES_DIR, TEMPLATES_DIR
-from zamp_ap.storage import workspace,document,initialize,transaction
+from zamp_ap.storage import workspace,document,initialize,transaction,list_spaces
 from zamp_ap.procurement import imported,balances,D,key as po_key,receipt
 from zamp_ap.rules import refresh,cash,allowed_rounding
 from zamp_ap import supplier, controls
@@ -117,10 +117,44 @@ def problem(req,exc):
     from html import escape
     return HTMLResponse(f'<main style="font:18px system-ui;margin:10%">{escape(str(exc.detail))}<p><a href="/">Return to invoice desk</a></p></main>',status_code=exc.status_code)
 
+# Bounded concurrent worker pool so multi-PDF uploads extract in parallel instead of a sequential waterfall.
+EXTRACTION_POOL=ThreadPoolExecutor(max_workers=4,thread_name_prefix='zamp-extract')
+RETRY_BACKOFF=(15,60,180)
+MAX_AUTO_RETRIES=len(RETRY_BACKOFF)
+
+def dispatch_process(sid,rid,attempt):
+    """Run synchronously under AP_TESTING=1, or submit to the parallel worker pool in runtime."""
+    if os.getenv('AP_TESTING')=='1':
+        process(sid,rid,attempt)
+    else:
+        EXTRACTION_POOL.submit(process,sid,rid,attempt)
+
+def is_retryable_error(ex=None,outage=None):
+    """Retry only transient service/network/timeout failures; fail fast on permanent PDF or auth errors."""
+    if isinstance(ex,HTTPException): return False
+    if isinstance(ex,httpx.HTTPStatusError):
+        return ex.response.status_code in (429,500,502,503,504)
+    if outage in ('Gemini','Independent PDF reader'): return True
+    if ex is None: return False
+    return isinstance(ex,(TimeoutError,httpx.TransportError,OSError))
+
+def schedule_retry(r,reason=''):
+    """Schedule bounded exponential-backoff retry (15s -> 60s -> 180s with jitter) up to MAX_AUTO_RETRIES."""
+    used=int(r.get('auto_retries',0))
+    if used>=MAX_AUTO_RETRIES:
+        r.pop('next_retry_at',None)
+        return False
+    delay=round(RETRY_BACKOFF[used]*random.uniform(0.85,1.15),1)
+    r['auto_retries']=used+1
+    r['next_retry_at']=(datetime.now(timezone.utc)+timedelta(seconds=delay)).isoformat(timespec='milliseconds')
+    r['events'].append([now(),f'Auto-retry {used+1}/{MAX_AUTO_RETRIES} scheduled in ~{int(round(delay))}s'+(f' · {reason}' if reason else '')])
+    return True
+
 def expire(r):
     if r['status']=='Processing' and (datetime.now(timezone.utc)-datetime.fromisoformat(r.get('started',r['events'][-1][0]))).total_seconds()>180:
         pipeline.fail(r,'Interrupted')
-        r['events'].append([now(),'Interrupted · retry the reader'])
+        if not schedule_retry(r,'interrupted'):
+            r['events'].append([now(),'Interrupted · retry the reader'])
 
 @app.get('/api/runs/{rid}/status')
 def status(request:Request,rid:str):
@@ -204,6 +238,8 @@ def view(request:Request,rid:str=''):
         item['summary']={'Ready':'Matched within policy','Failed':'Reading failed','Processing':'Checking PDF',
                          'Duplicate blocked':'Previously approved','Approved':'Recorded for export',
                          'Superseded':'Replaced by revision','Rejected':'Claim rejected'}.get(job['status'],item['why'].split('. ')[0])
+        if job['status']=='Failed' and job.get('next_retry_at'):
+            item['summary']=f"Retrying automatically ({job.get('auto_retries',1)}/{MAX_AUTO_RETRIES})"
         if item['waiting']: item['summary']='Awaiting '+item['owner']
         if item['excess'] and job['status']=='Needs review':
             item['summary']=cash(item['excess'])+' overcharge including GST'
@@ -240,14 +276,15 @@ def source(request:Request,rid:str,page:int=0):
         return Response(reader.render(raw,page-1),media_type='image/png')
     return Response(raw,media_type='application/pdf',headers={'Content-Disposition':'attachment; filename="source.pdf"'})
 
-def investigate(sid,rid,expected):
+def investigate(sid,rid,expected,use_model=False):
     with workspace(sid) as (s,_):
         r=find(s,rid)
         refresh(s)
         if r['status']!='Needs review' or stamp(r)!=expected: return
         token,pending=agent.context(s,r)
         snapshot=copy.deepcopy(r)
-    result=agent.investigate(snapshot,token,pending,document(sid,snapshot['hash']),worker.issue(snapshot),gemini_enabled())
+    # Run deterministic rules instantly (<5ms) instead of making up to 6 extra sequential Gemini tool calls.
+    result=agent.investigate(snapshot,token,pending,document(sid,snapshot['hash']),worker.issue(snapshot),use_model)
     with workspace(sid) as (s,_):
         r=find(s,rid)
         refresh(s)
@@ -291,33 +328,54 @@ def process(sid,rid,attempt):
         pdf=reader.PdfReader(io.BytesIO(raw))
         count=len(pdf.pages)
         require(0<count<=10 and not pdf.is_encrypted,'Invalid PDF')
-        # Detect whether the PDF contains selectable text so we label OCR source accurately.
+        # Detect whether every page has selectable text (pure digital PDF) vs scanned/mixed pages.
         text_pages={n for n,p in enumerate(pdf.pages,1) if (p.extract_text() or '').strip()}
         has_text=bool(text_pages)
+        is_digital=len(text_pages)==count
         mixed=0<len(text_pages)<count
         outage=None
+        outage_exc=None
         result=None
-        if ai:
-            # Only the network reader runs in a thread. PDF rendering stays on this worker.
+        raw_rows=[]
+        verification_mode='text_layer' if is_digital else 'ocr'
+        if ai and is_digital:
+            # Digital PDF: run Gemini Vision and fast pdfplumber text extraction (~30ms) concurrently (zero Tesseract).
             with ThreadPoolExecutor(max_workers=1) as pool:
-                model=pool.submit(reader.model,raw,count,deadline=deadline-10)
+                model_future=pool.submit(reader.model,raw,count,deadline=deadline-10)
                 try:
                     raw_rows=reader.independent(raw,deadline=deadline-10)
                 except (OSError,subprocess.SubprocessError):
                     raw_rows=[]
                 try:
-                    result=model.result()
-                except (httpx.HTTPError,OSError,ValueError,KeyError,IndexError):
+                    result=model_future.result()
+                except (httpx.HTTPError,TimeoutError,OSError,ValueError,KeyError,IndexError) as exc:
                     if not raw_rows: raise
                     outage='Gemini'
-                    label='Local PDF' if has_text else 'Tesseract OCR'
-                if not raw_rows: outage='Independent PDF reader'
+                    outage_exc=exc
+                    label='Local PDF'
+        elif ai and not is_digital:
+            # Scanned/mixed PDF: skip slow, noisy Tesseract OCR completely; verify via Accounting Math + ERP cross-checks.
+            verification_mode='math_erp'
+            try:
+                result=reader.model(raw,count,deadline=deadline-10)
+            except (httpx.HTTPError,TimeoutError,OSError,ValueError,KeyError,IndexError) as exc:
+                with workspace(sid) as (s,_):
+                    r=find(s,rid)
+                    if r['attempt']==attempt and r['status']=='Processing':
+                        pipeline.fail(r,'Gemini unavailable · '+type(exc).__name__)
+                        r['reader_outage']='Gemini'
+                        r['events'].append([now(),'Gemini unavailable · '+type(exc).__name__])
+                        if is_retryable_error(exc,outage='Gemini'):
+                            schedule_retry(r,'Gemini transient error')
+                return
         else:
+            # Offline fallback when Gemini is disabled: preserve local text / Tesseract path with single_reader guard.
             raw_rows=reader.independent(raw,deadline=deadline-10)
-        ocr_rows=reader.ocr_lines(raw_rows)
-        # Label text-layer extraction vs Tesseract OCR so reviewers know which engine produced the lines.
-        ocr_source='PDF text layer' if has_text else ('Tesseract OCR' if ocr_rows else 'No OCR available')
-        if mixed: ocr_source='PDF text + scan'
+        ocr_rows=reader.ocr_lines(raw_rows) if raw_rows else []
+        ocr_source=('Math + ERP verification' if verification_mode=='math_erp'
+                    else 'PDF text layer' if is_digital
+                    else 'PDF text + scan' if mixed
+                    else ('Tesseract OCR' if ocr_rows else 'No OCR available'))
         single_reader=bool(outage)
         if result is None and has_text:
             label='Local PDF'
@@ -332,24 +390,33 @@ def process(sid,rid,attempt):
             result=reader.parse_ocr(raw_rows)
             single_reader=True
         stage(1,f'{label} · {len(result[1])} goods rows',pages=count,reader=label)
-        fields=reader.verify(result,raw_rows)
-        if ai and not outage and len(text_pages)<count:
-            from zamp_ap import recovery
-            reader.recover_scan(raw,result,fields,set(range(1,count+1))-set(text_pages),deadline)
-            if 1 not in text_pages:
-                with workspace(sid) as (state,_):
-                    preview=copy.deepcopy(state)
-                recovery.resolve(preview,find(preview,rid),raw,fields,raw_rows,ocr_rows,deadline-3)
-        # Account for every page even when only some have selectable text.
-        covered={f['page'] for f in fields['evidence'].values() if f['verified']}
-        missing=set(range(1,count+1))-covered
-        if missing:
-            fields['components'].append('Unverified PDF pages '+', '.join(map(str,sorted(missing)))+'. Check for omitted items or separate invoices.')
+        if verification_mode=='math_erp':
+            fields=reader.verify_scan(result,count)
+        else:
+            fields=reader.verify(result,raw_rows)
+            # Graceful non-waterfall fallback: only fall back to Math + ERP when the digital PDF has no readable text
+            # or a garbled embedded font (zero core headers grounded). Never override a clean text layer that caught a mismatch.
+            if ai and is_digital and not outage:
+                ev=fields['evidence']
+                core=('supplier','identity','invoice','net','gross')
+                present_core=[k for k in core if ev[k]['value']]
+                verified_core=sum(1 for k in present_core if ev[k]['verified'])
+                if not raw_rows or (present_core and verified_core==0):
+                    fields=reader.verify_scan(result,count)
+                    verification_mode='math_erp'
+                    ocr_source='Math + ERP fallback'
+            else:
+                covered={f['page'] for f in fields['evidence'].values() if f['verified']}
+                missing=set(range(1,count+1))-covered
+                if missing:
+                    fields['components'].append('Unverified PDF pages '+', '.join(map(str,sorted(missing)))+'. Check for omitted items or separate invoices.')
         if mixed and not ai:
             single_reader=True
-        # Extract AP-focused financial numbers (charges, subtotals, totals, account balances) separately from raw OCR.
-        financials=reader.extract_financials(ocr_rows)
-        stage(2,f'{ocr_source} · {len(ocr_rows)} lines',**fields,ocr_rows=ocr_rows,ocr_source=ocr_source,single_reader=single_reader,financials=financials)
+        # Extract AP-focused financial numbers when text-layer/OCR lines were captured.
+        financials=reader.extract_financials(ocr_rows) if ocr_rows else {}
+        stage2_summary=f'{ocr_source} · {fields["count"]} rows' if verification_mode=='math_erp' else f'{ocr_source} · {len(ocr_rows)} lines'
+        stage(2,stage2_summary,**fields,ocr_rows=ocr_rows,ocr_source=ocr_source,single_reader=single_reader,
+              verification_mode=verification_mode,financials=financials)
         if sid==sources.CENTRAL and sources.source_name(): sources.sync()
         with workspace(sid) as (s,_):
             source_guard(s,sid)
@@ -377,7 +444,12 @@ def process(sid,rid,attempt):
                 r.update(status='Failed',reader_outage=outage)
                 r['stages'][1 if outage=='Gemini' else 2].update(status='flagged',summary=outage+' unavailable')
                 r['events'].append([now(),outage+' unavailable. Saved provisional reading from '+label])
+                if is_retryable_error(outage_exc,outage=outage):
+                    schedule_retry(r,outage+' transient error')
                 return
+            r.pop('reader_outage',None)
+            r.pop('next_retry_at',None)
+            r['auto_retries']=0
             refresh(s,r,advance)
             r['stages'][5]['duration_ms']=round((perf_counter()-clock)*1000,2)
             for step in r['stages'][3:]:
@@ -386,13 +458,15 @@ def process(sid,rid,attempt):
             r['route_on_read']=sid!=sources.CENTRAL and not worker.policy(s)['strict']
             worker.settle(s)
             investigate_stamp=stamp(r) if r['status']=='Needs review' else None
-        if investigate_stamp: investigate(sid,rid,investigate_stamp)
+        if investigate_stamp: investigate(sid,rid,investigate_stamp,use_model=False)
     except Exception as ex:
         with workspace(sid) as (s,_):
             r=find(s,rid)
             if r['attempt']==attempt and r['status']=='Processing':
                 pipeline.fail(r,'Reader failed · '+type(ex).__name__)
                 r['events'].append([now(),'Reader failed · '+type(ex).__name__+' · check PDF, reader settings or connection'])
+                if is_retryable_error(ex):
+                    schedule_retry(r,type(ex).__name__)
 
 async def forms(request:Request):
     size=request.headers.get('content-length','')
@@ -540,10 +614,10 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             invoice(buf,'DEMO-'+qty,[('','',int(qty))])
             rid=intake.create(sid,s,q,'missing-references.pdf',buf.getvalue())
             s['runs'][rid]['demo']=True
-            background.add_task(process,sid,rid,1)
+            background.add_task(dispatch_process,sid,rid,1)
         elif action=='morning' and not rid:
             require(sid!=sources.CENTRAL and not s['runs'] and s['dataset']=='Synthetic procurement','Reset Demo first for fresh balances.')
-            for job in worker.morning(sid,s,q): background.add_task(process,sid,job,1)
+            for job in worker.morning(sid,s,q): background.add_task(dispatch_process,sid,job,1)
         elif action=='recall' and rid:
             require(r['status']=='Approved' and r['decision'].get('automatic') and reason,'Choose an STP approval and give a reason')
             worker.recall(s,r,reason,reviewer)
@@ -558,7 +632,7 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             mid='example-clean' if clean else ('example-reply' if rid else 'example-original')
             jobs=intake.ingest(sid,s,q,intake.sample_message(bool(rid),clean),mid,'example-42' if clean else 'example-44')
             rid=s['mail_seen'][mid][0]
-            if jobs: background.add_task(process,sid,rid,1)
+            if jobs: background.add_task(dispatch_process,sid,rid,1)
         elif action=='clarify' and rid:
             require(r['status']=='Needs review' and not r.get('requested') and not r.get('child') and intake.draft(r),'No outstanding supplier discrepancy')
             worker.follow(s,r,'dispatch',dict(to='Supplier',confirmed=True),False,require)
@@ -598,10 +672,11 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
         elif (action=='uploads' and not rid) or (action=='revisions' and rid):
             require(1<=len(files)<=6 and (not rid or len(files)==1),'Choose up to six PDFs or one replacement')
             if len(files)>1:
+                # Dispatch every uploaded PDF into the concurrent worker pool after commit (no sequential batch waterfall).
                 for name,raw in files.items():
                     require(name.lower().endswith('.pdf') and raw.startswith(b'%PDF-'),'Expected PDFs')
                     job=intake.create(sid,s,q,name,raw)
-                    background.add_task(process,sid,job,1)
+                    background.add_task(dispatch_process,sid,job,1)
                 s['requests'][key]=[sig,'/']
                 return redirect(request,'/')
             name,raw=next(iter(files.items()))
@@ -609,13 +684,16 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             if rid:
                 require(intake.replaceable(r),'Choose a rejected invoice or outstanding clarification')
             rid=intake.create(sid,s,q,name,raw,rid,r.get('mail') if rid else None)
-            background.add_task(process,sid,rid,1)
+            background.add_task(dispatch_process,sid,rid,1)
         elif action=='retry' and rid:
             require(r['status']=='Failed','Only failed runs can retry')
+            # Manual retry resets auto-retry budget and runs immediately.
             r.pop('reader_outage',None)
+            r.pop('next_retry_at',None)
+            r['auto_retries']=0
             r.update(status='Processing',attempt=r['attempt']+1,stages=pipeline.start(),started=now())
             r['events'].append([now(),'Retry requested'])
-            background.add_task(process,sid,rid,r['attempt'])
+            background.add_task(dispatch_process,sid,rid,r['attempt'])
         elif action=='corrections' and rid:
             require(r['status'] in ['Ready','Needs review'] and reason,'Provide a correction reason')
             field=f.get('field')
@@ -693,11 +771,49 @@ def source_loop():
         sources.sync()
         stop_worker.wait(60)
 
+def process_due_retries():
+    """Recover timed-out Processing runs and re-dispatch Failed runs whose backoff timer has elapsed."""
+    due=[]
+    now_dt=datetime.now(timezone.utc)
+    for sid in list_spaces():
+        with workspace(sid) as (s,_):
+            for r in s.get('runs',{}).values():
+                expire(r)
+                due_at=r.get('next_retry_at')
+                if r.get('status')!='Failed' or not due_at: continue
+                try:
+                    ready=datetime.fromisoformat(due_at)<=now_dt
+                except ValueError:
+                    r.pop('next_retry_at',None)
+                    continue
+                if not ready: continue
+                # Atomically claim the retry inside the workspace transaction so manual retries cannot collide.
+                r.pop('next_retry_at',None)
+                r.pop('reader_outage',None)
+                r.update(status='Processing',attempt=r['attempt']+1,stages=pipeline.start(),started=now())
+                r['events'].append([now(),f"Automatic retry {r.get('auto_retries',1)}/{MAX_AUTO_RETRIES} started"])
+                due.append((sid,r['id'],r['attempt']))
+    for sid,rid,attempt in due:
+        dispatch_process(sid,rid,attempt)
+    return len(due)
+
+def retry_loop():
+    while not stop_worker.is_set():
+        try:
+            process_due_retries()
+        except Exception:
+            pass
+        stop_worker.wait(10)
+
 @app.on_event('startup')
 def start_workers():
-    if not central_enabled(): return
+    if os.getenv('AP_TESTING')=='1': return
     stop_worker.clear()
-    for target,enabled in [(source_loop,sources.source_name()),(mail_loop,mailbox_sync.configured())]:
+    # Always run the lightweight retry loop across all workspaces; gate mail/source loops on central_enabled().
+    targets=[(retry_loop,True)]
+    if central_enabled():
+        targets.extend([(source_loop,sources.source_name()),(mail_loop,mailbox_sync.configured())])
+    for target,enabled in targets:
         if enabled:
             thread=threading.Thread(target=target,daemon=True)
             workers.append(thread)

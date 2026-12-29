@@ -139,7 +139,7 @@ def route(s,r,role):
     if waiting: owner=follow.get('to','Supplier'); bucket='Waiting'; act='Await '+owner.lower()
     elif st=='Needs review' and r.get('internal_assignment'): owner=target
     elif st=='Processing': bucket=act='Processing'
-    elif st=='Failed': act='Retry reading'
+    elif st=='Failed': act='Retry now' if r.get('next_retry_at') else 'Retry reading'
     elif st=='Ready' and not r.get('competition'):
         owner=authority(s,r)
         bucket='Ready'
@@ -151,8 +151,9 @@ def route(s,r,role):
     risk=gross(r) if st=='Duplicate blocked' else money(r.get('verified_overcharge') or '0')
     if not risk and bucket=='Exceptions' and target=='Receiving': risk=gross(r)
     age=max(0,int((datetime.now(timezone.utc)-datetime.fromisoformat(r['events'][0][0])).total_seconds()/60))
+    # Single AP account owns all open Exceptions and Ready invoices while owner/target indicates who to contact.
     return dict(bucket=bucket,decision=decision,owner=owner,action=act,target=target,why=why,
-        mine=bucket in ('Exceptions','Ready') and owner==role,waiting=waiting,risk=risk,
+        mine=bucket in ('Exceptions','Ready'),waiting=waiting,risk=risk,
         age=f'{age//1440}d' if age>=1440 else f'{age//60}h' if age>=60 else f'{age}m')
 
 def impact(runs,work):

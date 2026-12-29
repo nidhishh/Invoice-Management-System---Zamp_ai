@@ -88,7 +88,8 @@ def investigate(r,token,pending,raw,issue,model=False):
     signals={'unverified_field':bool(uncertain),'missing_link':bool(line),
              'price_exception':any(c['name'].endswith('Net price') for c in bad)}
     if line: tools.append('search_pos')
-    if uncertain: tools.append('reread_region')
+    # Only offer OCR region re-read when bounding boxes or OCR lines actually exist (skip in zero-Tesseract math_erp mode).
+    if uncertain and (r['evidence'][uncertain].get('box') or r.get('ocr_rows')): tools.append('reread_region')
     if any(x.get('delta') for x in r['comparison']): tools.append('compare_price')
     try:
         while len(steps)<6:

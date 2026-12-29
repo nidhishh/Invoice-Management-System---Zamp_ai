@@ -13,11 +13,18 @@ def normalise_name(name):
     text=re.sub(r'\blimited liability partnership\b','llp',text)
     return ' '.join({'private':'pvt','limited':'ltd'}.get(w,w) for w in text.split())
 
+def same_supplier_name(a,b):
+    """Compare normalized legal names, tolerating spacing glue (e.g. 'BHARATSTORES LLP') once GSTIN matched."""
+    na,nb=normalise_name(a),normalise_name(b)
+    return bool(na and nb and (na==nb or na.replace(' ','')==nb.replace(' ','')))
+
 GST=re.compile(r'\b(CGST|SGST|UTGST|IGST)\b',re.I)
 AMOUNT=r'((?:\d+|\d{1,3}(?:,\d{2,3})*,\d{3})(?:\.\d{1,2})?)'
 
 def parse_gst(text):
-    match=re.fullmatch(r'\s*(?:Add\s*:\s*)?(?:Output\b\s*:?\s*)?'+GST.pattern+r'\s*(?:@?\s*\(?\d+(?:\.\d+)?\s*%\)?)?\s*:?\s*(?:INR|Rs\.?|₹)?\s*'+AMOUNT+r'\s*',text,re.I)
+    # Strip optional page annotations and tolerate harmless separator punctuation (., :, -) between GST label and amount.
+    clean=re.sub(r'\s*\(page\s+[1-9]\d*\)\s*$','',str(text or ''),flags=re.I)
+    match=re.fullmatch(r'\s*(?:Add\s*:\s*)?(?:Output\b\s*:?\s*)?'+GST.pattern+r'\s*(?:@?\s*\(?\d+(?:\.\d+)?\s*%\)?)?\s*[:.\-–—]*\s*(?:INR|Rs\.?|₹)?\s*'+AMOUNT+r'\s*',clean,re.I)
     if match: return match[1].upper(),money(match[2].replace(',',''))
 
 def gst_table_header(text):
@@ -55,6 +62,33 @@ def component_claim(text,rows,parse):
         return value
 
 def tax_evidence(r,summary=None):
+    # In hybrid math_erp mode (scanned PDFs without Tesseract OCR), parse GST summary from Gemini components
+    # or header tax field; exact-paisa reconciliation against line taxable*GST% and Grand Total validates the math.
+    if r.get('verification_mode')=='math_erp':
+        claims=[text for text in r.get('components',[]) if GST.search(text)]
+        found={}
+        for text in claims:
+            pair=parse_gst(text)
+            if not pair or pair[0] in found: return False
+            found[pair[0]]=pair[1]
+        if not found:
+            tax_field=r.get('evidence',{}).get('tax',{})
+            tax_val=str(tax_field.get('value') or '').strip()
+            if tax_field.get('verified') and tax_val:
+                try:
+                    paise=money(number(tax_val))
+                    if paise>0:
+                        label='IGST' if re.search(r'\bIGST\b',str(tax_field.get('quote','')),re.I) else 'TAX'
+                        found[label]=paise
+                except (ValueError,ArithmeticError):
+                    return False
+            else:
+                return None
+        if set(found) not in ({'IGST'},{'TAX'}) and not (set(found) in ({'CGST','SGST'},{'CGST','UTGST'}) and len(set(found.values()))==1):
+            return False
+        if summary is not None: summary.update(found)
+        r['validated_components'].extend(claims)
+        return sum(found.values())
     rows=[row.get('tax_column',row['text']) for row in r.get('ocr_rows',[])
           if GST.search(row.get('tax_column',row['text'])) and not gst_table_header(row['text'])]
     claims=[text for text in r['components'] if GST.search(text)]
@@ -166,7 +200,7 @@ def review(state,r,now,advance=None):
     check('Currency',read('currency')=='INR','Expected INR · read '+str(read('currency')))
     vendor=next((v for v in data['Vendors'] if v['identity_reference']==read('identity')),None)
     vid=vendor['vendor_id'] if vendor else ''
-    check('Supplier',bool(vendor and vendor['status'].lower()=='approved' and read('supplier') and normalise_name(vendor['legal_name']) and normalise_name(vendor['legal_name'])==normalise_name(read('supplier'))),
+    check('Supplier',bool(vendor and vendor['status'].lower()=='approved' and read('supplier') and same_supplier_name(vendor['legal_name'],read('supplier'))),
           f"{read('supplier')} · {read('identity')} · "+(vendor['status']+' / '+vendor['legal_name'] if vendor else 'Unknown identity'))
     check('Buyer',any(p['buyer_id']==read('buyer') and p['vendor_id']==vid for p in data['PO_Lines']),f"Billed to {read('buyer')} · must match the supplier’s order")
     inv=normalize(read('invoice') or '')
@@ -286,32 +320,44 @@ def review(state,r,now,advance=None):
     if all_gross and read('gross') is not None:
         diff=money(read('gross'))-gross_sum
         if abs(diff)<=100: r['round_off_paise']=diff
-        printed=[x.get('tax_column',x['text']) for x in r.get('ocr_rows',[]) if re.search(r'\bround[\s-]*off\b',x.get('tax_column',x['text']),re.I)]
         def rounding(text):
-            match=re.fullmatch(r'\s*round[\s-]*off\s*:?\s*(?:\u20b9|INR|Rs\.?)?\s*([+-]?)\s*'+AMOUNT+r'\s*',text,re.I)
-            if match: return money(match[1]+match[2].replace(',',''))
-        if printed:
-            valid=len(printed)==1 and rounding(printed[0])==diff and abs(diff)<=100
-
+            clean=re.sub(r'\s*\(page\s+[1-9]\d*\)\s*$','',str(text or ''),flags=re.I)
+            # Tolerate ':'/'--'/'- ' separators without swallowing a leading minus sign before the amount.
+            match=re.fullmatch(r'\s*round[\s-]*off\s*(?:[:–—]|--+|-\s+)?\s*([+-]?)\s*(?:\u20b9|INR|Rs\.?)?\s*([+-]?)\s*'+AMOUNT+r'\s*',clean,re.I)
+            if match and not (match[1] and match[2]):
+                return money((match[1] or match[2])+match[3].replace(',',''))
+        if r.get('verification_mode')=='math_erp':
+            # On scanned PDFs without OCR rows, verify Gemini's printed Round Off against exact Grand Total residual (<= Rs 1).
             claims=[x for x in r['components'] if re.search(r'\bround[\s-]*off\b',x,re.I)]
-            detail='Check printed adjustment against '+cash(diff)
-            def ambiguous(text):
-                m=re.fullmatch(r'\s*round[\s-]*off\s*:?\s*(?:\u20b9|INR|Rs\.?)?\s*([+-]?)\s*0[:;](\d{2})\s*',text,re.I)
-                if m: return int(m[1]+m[2])
-            hint=ambiguous(printed[0])
-            if (len(printed)==len(claims)==1 and hint is not None and abs(diff)<=100
-                    and component_claim(claims[0],r['ocr_rows'],ambiguous)==hint):
-                proof=dict(source=r['hash'],claim=claims[0],expected=diff,hint=hint)
-                r['round_review']=proof
-                decision=r.get('round_verified',{})
-                if decision.get('proof')==proof and allowed_rounding(decision['amount'],diff):
-                    valid=True
-                    amount=decision['amount']
-                    detail=f"Verified {cash(amount)} by {decision['actor']} / calculated {cash(diff)} / residual {cash(diff-amount)}"
+            if claims:
+                valid=len(claims)==1 and rounding(claims[0])==diff and abs(diff)<=100
+                check('Printed rounding',valid,'Check printed adjustment against '+cash(diff))
+                if valid:
                     r['validated_components'].extend(claims)
-            check('Printed rounding',valid,detail)
-            if valid and len(claims)==1 and component_claim(claims[0],r['ocr_rows'],rounding)==diff:
-                r['validated_components'].extend(claims)
+        else:
+            printed=[x.get('tax_column',x['text']) for x in r.get('ocr_rows',[]) if re.search(r'\bround[\s-]*off\b',x.get('tax_column',x['text']),re.I)]
+            if printed:
+                valid=len(printed)==1 and rounding(printed[0])==diff and abs(diff)<=100
+
+                claims=[x for x in r['components'] if re.search(r'\bround[\s-]*off\b',x,re.I)]
+                detail='Check printed adjustment against '+cash(diff)
+                def ambiguous(text):
+                    m=re.fullmatch(r'\s*round[\s-]*off\s*:?\s*(?:\u20b9|INR|Rs\.?)?\s*([+-]?)\s*0[:;](\d{2})\s*',text,re.I)
+                    if m: return int(m[1]+m[2])
+                hint=ambiguous(printed[0])
+                if (len(printed)==len(claims)==1 and hint is not None and abs(diff)<=100
+                        and component_claim(claims[0],r['ocr_rows'],ambiguous)==hint):
+                    proof=dict(source=r['hash'],claim=claims[0],expected=diff,hint=hint)
+                    r['round_review']=proof
+                    decision=r.get('round_verified',{})
+                    if decision.get('proof')==proof and allowed_rounding(decision['amount'],diff):
+                        valid=True
+                        amount=decision['amount']
+                        detail=f"Verified {cash(amount)} by {decision['actor']} / calculated {cash(diff)} / residual {cash(diff-amount)}"
+                        r['validated_components'].extend(claims)
+                check('Printed rounding',valid,detail)
+                if valid and len(claims)==1 and component_claim(claims[0],r['ocr_rows'],rounding)==diff:
+                    r['validated_components'].extend(claims)
     for name,amount,valid in [('net',net_sum,all_net),('gross',gross_sum,all_gross),('tax',gross_sum-net_sum,all_gross and all_net)]:
         v=read(name)
         if name=='gross' and r['round_off_paise']:
