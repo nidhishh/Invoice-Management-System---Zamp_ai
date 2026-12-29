@@ -4,7 +4,7 @@ uvicorn
 jinja2
 itsdangerous
 python-multipart
-pypdf
+pypdf>=6,<7
 pdfplumber
 pypdfium2
 openpyxl
