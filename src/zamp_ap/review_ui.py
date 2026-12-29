@@ -1,6 +1,7 @@
 """Display helpers only. Never modify a run or its approval route."""
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+import re
 
 from zamp_ap.reader import _normalize_date
 
@@ -10,6 +11,53 @@ IST = timezone(timedelta(hours=5, minutes=30))
 def invoice_date(value):
     iso = _normalize_date(value) if value else None
     return datetime.fromisoformat(iso).strftime('%d %b %Y') if iso else value
+
+
+def amount_summary(run):
+    """Surface candidate amounts without changing verification or allocation."""
+    fields = run['evidence']
+    currency = fields.get('currency', {})
+    code = str(currency.get('value') or '').strip().upper()
+    symbols = {'USD':'$', 'INR':'\u20b9', 'EUR':'\u20ac', 'GBP':'\u00a3'}
+    symbol = symbols.get(code, code + ' ' if code else '')
+    candidates = set()
+    for row in run.get('ocr_rows', []):
+        text = row.get('text', '')
+        if re.search(r'advance|paid|previous|balance|discount|bank', text, re.I):
+            continue
+        for match in re.finditer(r'(?:\$|\u20b9|USD|INR)\s*\d[\d,]*(?:\.\d{2})?(?![\d.])', text):
+            candidates.add(match.group())
+    if not currency.get('verified') and candidates and all(v.startswith('$') for v in candidates):
+        symbol = '$'
+
+    def reading(key, label):
+        field = fields.get(key, {})
+        value = str(field.get('value') or '').strip()
+        if not value:
+            return label, '\u2014', 'Missing'
+        try:
+            number = Decimal(value.replace(',', ''))
+            if number.is_finite() and abs(number) <= 10**12:
+                value = f'{symbol}{number:,.2f}'
+        except InvalidOperation:
+            pass
+        verified = field.get('verified') and currency.get('verified')
+        return label, value, 'Verified' if verified else 'Unverified'
+
+    gross = reading('gross', 'Invoice total')
+    if run.get('advances') and run['status'] in ('Ready','Approved'):
+        advance = sum(a['paise'] for a in run['advances'])
+        return [gross, ('Advance', f'-\u20b9{advance/100:,.2f}', 'Applied'),
+                ('Net payable', f'\u20b9{run["due_paise"]/100:,.2f}', 'After advance')]
+    rows = [reading('net','Before tax'), reading('tax','Tax')]
+    if run.get('round_review'):
+        proof = run['round_review']
+        decision = run.get('round_verified', {})
+        rows.append(('Round-off', f'\u20b9{decision.get("amount",proof["hint"])/100:,.2f}',
+                     'AP verified' if decision else 'Check PDF'))
+    if gross[2]=='Missing' and len(candidates)==1:
+        gross = ('Amount on PDF', candidates.pop(), 'Total unverified')
+    return rows + [gross]
 
 
 def comparison_lines(run):

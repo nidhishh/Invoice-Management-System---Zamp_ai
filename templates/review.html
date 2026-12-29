@@ -35,10 +35,13 @@
 </div>
 <div class="invoice-meta">{{title}}{% if e.date.verified %} &middot; {{review_ui.invoice_date(e.date.value)}}{% endif %}{% if e.identity and e.identity.verified %} &middot; {{e.identity.value}}{% endif %}</div>
 </div>
+{% set failed=findings|map(attribute='name')|list %}
+{% set source_missing='Procurement sync' in failed %}
+{% set supplier_missing='Supplier' in failed and not r.internal_assignment %}
 <div class="invoice-totals">
-{% for label,field in [('Before tax',e.net),('Tax',e.tax),('Invoice total',e.gross)] %}
-<div><small>{{label}}</small>
-<strong>{% if field and field.verified and field.value %}{{amount(field.value,cur)}}{% elif label=='Invoice total' %}Total unverified{% else %}Unverified{% endif %}</strong></div>
+{% for label,value,state in review_ui.amount_summary(r) %}
+<div><small>{{label}}</small><strong>{{value}}</strong>
+<small class="{{'confirmed' if state in ('Verified','AP verified','Applied','After advance') else 'uncertain'}}">{{state}}</small></div>
 {% endfor %}
 </div>
 <div class="review-proof {{'clear' if r.status in ('Ready','Approved') and not r.competition else 'check'}}">
@@ -47,6 +50,13 @@
 {% if active %}<div class="review-owner"><span>{{'Waiting' if task.waiting else 'Approval' if r.status=='Ready' else 'Review required'}}</span><span>Owner &middot; {{task.owner}}</span></div>{% endif %}
 {% if r.decision %}<h3>{{r.status}} by {{r.decision.actor}}</h3><p>{{r.decision.reason or 'No payment was sent.'}}</p>
 {% elif task.waiting %}<h3>Waiting for {{r.followup.to if r.followup else task.owner}}</h3><p>{{'Check the request or record a reply in Details.' if r.followup else 'This invoice is assigned to another reviewer.'}}</p>
+{% elif r.status=='Needs review' and source_missing %}
+<h3>Procurement records unavailable</h3>
+<p>{{s.sync_error or 'Refresh the purchasing source or import a validated workbook.'}}</p>
+{% if supplier_missing %}<p>Supplier match pending &middot; {{e.supplier.value or 'Unknown supplier'}} &middot; {{e.identity.value or 'Supplier ID missing'}}</p>{% endif %}
+{% elif r.status=='Needs review' and supplier_missing %}
+<h3>Supplier could not be matched</h3>
+<p>Compare {{e.supplier.value or 'the printed name'}} and {{e.identity.value or 'the supplier ID'}} with the vendor register.</p>
 {% elif r.round_review and not r.round_verified %}<h3>Verify the round-off</h3><p>{{r.round_review.claim}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Limit &plusmn;&#8377;1</p>
 {% elif routes[r.id]=='Policy missing' %}<h3>Approval is on hold</h3><p>Check the approval limit and manager access for this workspace.</p>
 {% elif r.status=='Ready' %}
@@ -83,11 +93,17 @@
 <div class="match-empty"><b>Three-way match pending</b><span>No linked purchase order or goods receipt</span></div>
 {% endif %}{% endif %}
 {% if active and not task.waiting and not r.requested and ((r.id in owned and (r.status!='Ready' or can_approve)) or (r.status=='Duplicate blocked' and actor=='AP executive')) %}
+<details class="tolerance-info"><summary>Matching tolerances</summary>
+<p><b>Net price</b> &middot; Up to 2% per line, capped at &#8377;2,000 before GST.</p>
+<p><b>Quantity</b> &middot; Billed units must be covered by available order and receipt quantities.</p>
+<p><b>Round-off</b> &middot; Up to &plusmn;&#8377;1. Ambiguous readings require verification.</p></details>
 <div class="actions choice-actions">
-{% if r.round_review and not r.round_verified %}<button disabled title="Verify the printed amount first">Accept</button>{% endif %}
+{% if r.status=='Needs review' %}<button class="secondary" disabled title="Resolve outstanding checks before approval">Accept</button>{% endif %}
 {% if r.status=='Ready' %}<button class="primary" data-open="approve">{{'Review competing claims' if r.competition else 'Accept'}}</button>
 {% elif r.status=='Needs review' %}
-{% if r.round_review and not r.round_verified %}
+{% if source_missing %}<a class="primary" href="/imports">Open Data Import</a>
+<button class="secondary" data-verify-fields>Verify</button>
+{% elif r.round_review and not r.round_verified %}
 <button class="primary" data-open="verify-round">Verify</button>
 <dialog id="verify-round"><form method="post" class="stack" action="/claims/{{r.id}}/verify-round">{{hidden(r)}}
 <h2>Verify round-off</h2><p>{{r.round_review.claim}}</p>
@@ -98,7 +114,7 @@
 {% elif link %}<button class="primary" data-open="confirm-link">Review match with {{link.po}}</button>
 <dialog id="confirm-link"><form method="post" class="stack" action="/claims/{{r.id}}/accept-link">{{hidden(r)}}<h2>Confirm {{link.po}} and {{link.receipt}}</h2><p>This checks the invoice again without approving it.</p><label>Why is this the right order?<input required name="reason"></label><div class="actions"><button class="secondary" type="button" data-close>Cancel</button><button class="primary">Confirm {{link.po}} / {{link.receipt}} and recheck</button></div></form></dialog>
 {% elif task.target!='AP' or task.excess %}<button class="primary" onclick="document.getElementById('more').open=true;document.getElementById('clarification').open=true;document.getElementById('vendor-draft').focus()">{{'Review correction request' if task.excess else 'Ask ' ~ task.target|lower ~ ' to confirm'}}</button>
-{% else %}<button class="primary" onclick="document.getElementById('more').open=true;document.getElementById('evidence').open=true;document.getElementById('evidence').scrollIntoView()">Review evidence</button>{% endif %}
+{% else %}<button class="primary" data-verify-fields>Verify{{' supplier' if supplier_missing else ' readings'}}</button>{% endif %}
 {% endif %}
 <button class="quiet-reject" data-open="reject">Reject</button></div>
 {% endif %}
@@ -157,7 +173,7 @@
 <div data-panel="1">{% for c in findings+r.checks|selectattr('ok')|list %}<div class="check {{'warn' if not c.ok}}">{{icon('circle-check' if c.ok else 'circle-alert')}}<div><b>{{c.name|replace("gross","total")|replace("variance","difference")}}</b>{% if c.ok==none %} · Unresolved{% endif %}<p>{{c.detail|replace("gross","total")}}</p></div></div>{% endfor %}
 {% if r.usage %}<h3 class="pad">{{'Posted balances' if r.status=='Approved' else 'Proposed balances'}}</h3>{{balances()}}{% endif %}</div>
 <div hidden data-panel="2">{% if active and actor=='AP executive' and r.status!='Duplicate blocked' %}
-<form class="pad stack" method="post" action="/claims/{{r.id}}/corrections">{{hidden(r)}}<h3>Correct a reading</h3><div class="grid gap-2 grid-cols-3"><select name="field" aria-label="Field">{% for k in e %}<option>{{k}}</option>{% endfor %}</select><input required type="text" name="value" placeholder="Printed value"><input aria-label="Source page" type="number" required name="page" min="1" max="{{r.pages}}" value="1"></div>
+<form class="pad stack" method="post" action="/claims/{{r.id}}/corrections">{{hidden(r)}}<h3>Correct a reading</h3><div class="grid gap-2 grid-cols-3"><select name="field" aria-label="Field">{% for k in e %}<option value="{{k}}" data-verified="{{e[k].verified}}">{{k}}</option>{% endfor %}</select><input required type="text" name="value" placeholder="Printed value"><input aria-label="Source page" type="number" required name="page" min="1" max="{{r.pages}}" value="1"></div>
 <input type="text" name="reason" required placeholder="Reason for correction"><label><input type="checkbox" name="confirmed" required> I verified this value on the PDF</label><button class="secondary">Correct and recheck</button></form>{% endif %}
 <div class="scroll"><table><thead><tr><th>Field</th><th>Reading</th><th>Source</th></tr></thead>
 {% for k,v in e.items() %}<tr data-locate="{{k}}" data-page="{{v.page}}" data-box='{{v.box|tojson}}'><td>{{k|replace("gross","total")}}</td><td>{{v.value or 'Missing'}}</td><td><button class="link">{{icon('scan-line',15)}} {{'Page '+v.page|string if v.box else 'No location'}}</button></td></tr>{% endfor %}</table></div></div>

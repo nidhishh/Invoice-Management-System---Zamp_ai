@@ -346,3 +346,30 @@ function showRecordedApproval() {
   }],{duration:720,easing:'ease-out'}).onfinish=()=>badge.remove();
   target.animate([{background:'#c4d8ff'}, {background:'#fff'}],{duration:850,delay:420});
 }
+
+const connectionAlert = $('#connection-alert');
+if (document.body.dataset.page === 'queue') {
+  const alertKey = 'dismissedConnectionWarning';
+  try {
+    if (!connectionAlert) sessionStorage.removeItem(alertKey);
+    else if (sessionStorage.getItem(alertKey) === connectionAlert.textContent) connectionAlert.remove();
+  } catch { /* Storage is optional. */ }
+  connectionAlert?.querySelector('button').addEventListener('click', () => {
+    connectionAlert.remove();
+    try { sessionStorage.setItem(alertKey, connectionAlert.textContent); } catch {}
+  });
+}
+$('[data-verify-fields]')?.addEventListener('click', () => {
+  $('#more').open = true;
+  const panel = $('#evidence');
+  panel.open = true;
+  panel.querySelector('[data-tab="2"]').click();
+  const field = panel.querySelector('select[name="field"]');
+  if (field) {
+    const first = field.querySelector('option[data-verified="False"]');
+    if (first) field.value = first.value;
+    field.dispatchEvent(new Event('change', {bubbles:true}));
+    field.focus();
+  }
+  panel.scrollIntoView({block:'start'});
+});

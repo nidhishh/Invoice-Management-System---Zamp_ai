@@ -1,5 +1,5 @@
 <div hidden id="queue-version" data-version="{{queue_version}}"></div>
-{% if s.sync_error or s.mail_error %}<div class="alert">{{s.sync_error}} {{s.mail_error}} <a href="/imports" class="link">Check connections</a></div>{% endif %}
+{% if s.sync_error or s.mail_error %}<div class="alert row" id="connection-alert"><span>{{s.sync_error}} {{s.mail_error}} <a href="/imports" class="link">Check connections</a></span><button type="button" aria-label="Dismiss connection warning">{{icon('x',18)}}</button></div>{% endif %}
 <div class="row dashboard-head flex-wrap gap-3"><div><h1>Dashboard</h1><p>{{'Individual approval' if central or policy.strict else 'Tier 0 active up to ' ~ amount(policy.limit)}} &middot; {{display_role}} workspace</p></div>
 <div class="actions">{% if not central %}
 <form method="post" action="/reset" onsubmit="return confirm('Start a fresh demo workspace? This session will leave the current demo.')">{{hidden()}}<button class="link">Reset Demo</button></form>
