@@ -35,6 +35,7 @@
 </div>
 <div class="invoice-meta">{{title}}{% if e.date.verified %} &middot; {{review_ui.invoice_date(e.date.value)}}{% endif %}{% if e.identity and e.identity.verified %} &middot; {{e.identity.value}}{% endif %}</div>
 </div>
+{% set reading_issues=review_ui.reading_issues(r) %}
 {% set failed=findings|map(attribute='name')|list %}
 {% set source_missing='Procurement sync' in failed %}
 {% set supplier_missing='Supplier' in failed and not r.internal_assignment %}
@@ -76,6 +77,10 @@
 {% else %}Across {{higher|length}} items, the supplier charged {{cash(task.risk)}} more than the agreed prices before GST. Including GST, the difference is {{cash(task.excess)}}.{% endif %}</p>
 {% elif link %}<h3>The invoice has no PO number</h3><p>Only {{link.po}} covers all {{link.qty}} units on this invoice. Receipt {{link.receipt}} shows {{link.available}} units received but not yet billed.</p>
 {% elif case.steps and case.steps|selectattr('tool','equalto','search_pos')|list and task.target=='Procurement' %}<h3>Confirm the purchase order</h3><p>{{case.reason}}</p>
+{% elif reading_issues and task.target=='AP' %}
+<h3>Check the printed values</h3>
+<p>{{reading_issues|join(' / ')}}</p>
+{% if case.mode and 'incomplete' in case.mode %}<p>Automatic investigation stopped before completing these checks.</p>{% endif %}
 {% else %}<h3>{{task.action}}</h3><p>{{task.why}}</p>{% endif %}
 </div></div>
 {% if task.excess and r.competition and active and not task.waiting %}<p class="conflict">Other claims also exceed the remaining balance. Check them in Details.</p>{% endif %}
@@ -125,6 +130,8 @@
 {% if history %}<section class="card timeline"><div class="row"><h3>Timeline</h3><small>IST</small></div>
 {% for when,what in history[:4] %}<div class="moment"><time>{{when}}</time><span>{{what}}</span></div>{% endfor %}
 {% if history|length>4 %}<details><summary>Earlier activity</summary>{% for when,what in history[4:] %}<div class="moment"><time>{{when}}</time><span>{{what}}</span></div>{% endfor %}</details>{% endif %}</section>{% endif %}
+{% if r.recovery_steps %}<details class="card pad"><summary>Document recovery</summary>
+{% for step in r.recovery_steps %}<p>{{step.tool|replace('_',' ')|capitalize}} &middot; {{step.result}}{% if step.changed %} &middot; {{step.changed|join(', ')}}{% endif %}</p>{% endfor %}</details>{% endif %}
 <details id="more" class="review-details"><summary>Details</summary>
 {% include 'response.html' %}
 {% include 'correspondence.html' %}

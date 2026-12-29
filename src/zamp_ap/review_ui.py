@@ -50,6 +50,12 @@ def amount_summary(run):
         return [gross, ('Advance', f'-\u20b9{advance/100:,.2f}', 'Applied'),
                 ('Net payable', f'\u20b9{run["due_paise"]/100:,.2f}', 'After advance')]
     rows = [reading('net','Before tax'), reading('tax','Tax')]
+    parts = run.get('gst_summary_paise')
+    if parts and rows[1][2]=='Missing':
+        checks = {c['name']:c['ok'] for c in run['checks']}
+        reconciled = checks.get('GST components') and checks.get('Invoice tax')
+        rows[1] = (' + '.join(parts), f'\u20b9{sum(parts.values())/100:,.2f}',
+                   'Verified' if reconciled else 'Check line amounts')
     if run.get('round_review'):
         proof = run['round_review']
         decision = run.get('round_verified', {})
@@ -58,6 +64,22 @@ def amount_summary(run):
     if gross[2]=='Missing' and len(candidates)==1:
         gross = ('Amount on PDF', candidates.pop(), 'Total unverified')
     return rows + [gross]
+
+
+def reading_issues(run):
+    labels = {'rate':'unit rate','basis':'tax basis','percent':'GST rate',
+              'gross':'amount','qty':'quantity','identity':'supplier ID'}
+    issues = []
+    for check in run.get('checks', []):
+        if check['ok'] or not check['name'].startswith('Reading'):
+            continue
+        key = check['name'].split()[-1]
+        line, _, field = key.rpartition('.')
+        label = labels.get(field,field)
+        if line and field=='gross' and run['evidence'][key].get('amount_kind')=='taxable':
+            label = 'taxable amount'
+        issues.append(f'Line {line} {label}' if line else label.capitalize())
+    return issues
 
 
 def comparison_lines(run):

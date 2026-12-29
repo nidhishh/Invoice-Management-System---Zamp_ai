@@ -131,6 +131,7 @@ def review(state,r,now,advance=None):
     r['validated_components']=[]
     summary={}
     gst=tax_evidence(r,summary)
+    r['gst_summary_paise']=summary
     taxable={}
     for i in range(1,r['count']+1):
         item=e[f'{i}.gross']

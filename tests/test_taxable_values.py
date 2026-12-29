@@ -1,7 +1,7 @@
 import unittest
 from copy import deepcopy
 from tests.test_reliability import fixture
-from zamp_ap import rules
+from zamp_ap import rules, review_ui
 
 
 class TaxableValues(unittest.TestCase):
@@ -22,6 +22,16 @@ class TaxableValues(unittest.TestCase):
         header = 'HSN Description Qty Rate Taxable GST% ' + ('CGST SGST' if split else 'IGST')
         run['ocr_rows'] = [dict(page=1,text=text) for text in [header]+parts]
         return state, run
+
+    def test_split_tax_summary_and_unverified_rate(self):
+        state, run = self.make(True)
+        rules.refresh(state)
+        self.assertEqual(review_ui.amount_summary(run)[1], ('CGST + SGST','\u20b97,200.00','Verified'))
+        run['evidence']['1.rate']['verified'] = False
+        rules.refresh(state)
+        self.assertEqual(review_ui.amount_summary(run)[1][2], 'Check line amounts')
+        self.assertIn('Line 1 unit rate', review_ui.reading_issues(run))
+        self.assertEqual(run['status'], 'Needs review')
 
     def test_independent_tax_and_amounts(self):
         for split in (True, False):
