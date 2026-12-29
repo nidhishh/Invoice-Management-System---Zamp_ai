@@ -1,10 +1,16 @@
-﻿# AP automation
+# AP automation
 
 **Goal** — AP reviews clean invoices for approval and handles only the problems the app cannot resolve. The model never approves, posts, pays or edits procurement records.
 
 **Offline baseline** — All eight invoices were held. No lines were allocated. All three clean invoices were missed. The live Gemini run produced no verified results.
 
 **Latest isolated replay** — Five cached Gemini readings and three OCR-only cases (03, 05, 08). Ready for approval were 01 at ₹2,75,637 and 06 at ₹34,916. Six holds and zero wrong clearances. All lines matched on 02, but the round-off reads 0:31. Price evidence is still missing for 03. Automatic internal routing assigned 04 to Receiving and 07 and 08 to Procurement. No email or posting.
+
+## P0. Automatically investigate and resolve reading exceptions before AP review
+
+- [ ] Reproduce the deployed TI-103 hold and verify the recovery trace on Render.
+- [x] Select bounded local tools from failed checks, retain evidence and rerun verification and matching after each attempt. Stop on unresolved conflicts and preserve human approval.
+- [x] Verify that recovery never sends a request, posts a claim or overrides a reviewer correction.
 
 ## 1. Recover extraction and independently verify evidence
 
