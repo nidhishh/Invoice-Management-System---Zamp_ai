@@ -29,7 +29,8 @@ def gross(r):
     except (ArithmeticError,ValueError): return 0
 
 def authority(s,r):
-    return FIN if gross(r)>policy(s)['finance']*100 else 'AP'
+    # Single unified AP account approves all amounts (no separate Finance Approver split).
+    return 'AP'
 
 def eligible(s,r):
     p=policy(s)

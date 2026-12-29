@@ -17,17 +17,14 @@
 </section>
 {% endif %}
 <dialog id="settings"><div class="pad stack"><div class="row"><h2>Approval settings</h2><button data-close aria-label="Close">{{icon('x')}}</button></div>
+{# Single AP account approves any Ready invoice amount without a separate manager cap. #}
 {% if central or human_only %}
-<p>Every approval requires confirmation. The limit applies to the gross invoice amount before advances.</p>
-{% if central and ap_cap is none %}<p>Approvals are on hold. Set AP_APPROVAL_LIMIT_INR in .env and restart the app.</p>
-{% else %}<p>AP executive limit {{cash(ap_cap) if central else amount(policy.finance)}}. Larger invoices go to the finance approver.</p>{% endif %}
-{% else %}<p>Limits apply to gross INR. New automatic approvals require two verified readings, exact prices and no contention.</p>
-{% if central and actor!='AP manager' %}<p>Sign in with the finance credential to edit policy.</p>{% else %}
+<p>Every approval requires explicit confirmation from the AP workspace account.</p>
+{% else %}<p>New automatic approvals require two verified readings, exact prices and no contention.</p>
 <form method="post" action="/policy">{{hidden()}}<button class="secondary" name="toggle" value="1" aria-pressed="{{'true' if policy.strict else 'false'}}">Strict Manual Mode &middot; {{'On' if policy.strict else 'Off'}}</button></form>
 <form class="stack" method="post" action="/policy">{{hidden()}}
 <label>Tier 0 maximum <input type="number" required min="0" name="limit" value="{{policy.limit}}"></label>
-<label>AP executive maximum <input type="number" required min="0" name="finance" value="{{policy.finance}}"></label>
-<button class="primary">Save thresholds</button></form>{% endif %}{% endif %}</div></dialog>
+<button class="primary">Save threshold</button></form>{% endif %}</div></dialog>
 <div class="metrics impact card">
 {% for metric in board.metrics %}
 <button data-filter="{{metric.key}}" title="Invoice totals including GST, before advances">

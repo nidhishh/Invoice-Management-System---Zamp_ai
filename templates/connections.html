@@ -1,7 +1,7 @@
 <section class="card pad stack mb-6">
 <div class="row"><h2>AP connections</h2><span class="version">{{'Central workspace' if central else 'Isolated demo'}}</span></div>
-{% if central and actor=='AP manager' %}<p>Manager approvals appear in your open queue.</p><form action="/logout" method="post">{{hidden()}}<button>Leave workspace</button></form>
-{% elif central %}
+{# Single AP workspace account — removed separate AP manager branch. #}
+{% if central %}
 <div><h3>Gmail · read only</h3>
 {% if s.gmail %}<p>{{s.gmail.email}} · {{s.gmail.last_sync or 'Waiting for first sync'}}</p>{% else %}<p>Connect the designated inbox to review new supplier attachments and replies.</p>{% endif %}
 {% if s.gmail and mail_ready %}
@@ -20,5 +20,5 @@
 <p>Use INV-45 for the clean email and INV-44 followed by INV-44-R1 for the corrected thread. Refresh to check the latest evidence.</p>
 {% for label,ok in readiness.items() %}<div class="flex items-center gap-2"><span class="{{'link' if ok else 'muted'}}">{{icon('circle-check' if ok else 'hourglass',16)}}</span><span>{{label}}</span><small class="{{'muted' if ok else 'warn'}}">{{'Verified' if ok else 'Pending'}}</small></div>{% endfor %}
 </div></dialog></section>
-{% elif login %}<form class="stack" method="post" action="/operator">{{hidden()}}<label>AP executive or manager access <input type="password" required name="token" autocomplete="current-password"></label><button class="primary">Open central workspace</button></form>
+{% elif login %}<form class="stack" method="post" action="/operator">{{hidden()}}<label>AP workspace access <input type="password" required name="token" autocomplete="current-password"></label><button class="primary">Open central workspace</button></form>
 {% else %}<p>Manual uploads are available here. The central mailbox and automatic Excel or SQL refresh require an operator workspace.</p>{% endif %}</section>

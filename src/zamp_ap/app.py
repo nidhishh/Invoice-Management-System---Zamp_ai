@@ -77,31 +77,18 @@ def central_enabled():
     return os.getenv('AP_TESTING')!='1' and len(os.getenv('AP_ACCESS_TOKEN',''))>=24
 
 def credentials():
-    tokens={'AP executive':os.getenv('AP_ACCESS_TOKEN','')}
-    manager=os.getenv('AP_MANAGER_TOKEN','')
-    if len(manager)>=24 and manager!=tokens['AP executive']:
-        tokens['AP manager']=manager
-    return tokens
+    # Single unified AP account — AP manager / second token removed so one account approves all Ready bills.
+    return {'AP executive':os.getenv('AP_ACCESS_TOKEN','')}
 
 def role(req):
-    return req.session.get('role','AP executive')
-
-def central_policy():
-    import re
-    limit=os.getenv('AP_APPROVAL_LIMIT_INR','').strip()
-    if not re.fullmatch(r'[0-9]{1,10}(?:[.][0-9]{1,2})?',limit): return None
-    return money(limit)
+    # Always resolve signed-in operators to the single AP executive account.
+    return 'AP executive'
 
 def approval_route(r,central,s):
+    # Any Ready invoice without a pending follow-up routes straight to the single AP account regardless of amount.
     if r['status']!='Ready': return ''
     if r.get('requested') or r.get('followup',{}).get('state')=='dispatched': return 'Waiting'
-    if central:
-        limit=central_policy()
-        if limit is None: return 'Policy missing'
-        if worker.gross(r)>limit:
-            return 'AP manager' if 'AP manager' in credentials() else 'Policy missing'
-        return 'AP executive'
-    return 'AP manager' if worker.authority(s,r)==worker.FIN else 'AP executive'
+    return 'AP executive'
 
 def source_guard(s,sid):
     if sid!=sources.CENTRAL: return
@@ -196,8 +183,9 @@ def view(request:Request,rid:str=''):
         badge='Tesseract OCR' if reader.find_tesseract() else 'Local Fallback'
     runs=sorted(s['runs'].values(),key=lambda item: {'Failed':0,'Needs review':1,'Ready':2,'Processing':3}.get(item['status'],4))
     routes={a['id']:approval_route(a,sid==sources.CENTRAL,s) for a in runs}
-    actor=role(request) if sid==sources.CENTRAL else request.session.get('demo_role','AP executive')
-    display_role=worker.FIN if actor=='AP manager' else 'AP'
+    # Single-account model: all workspace actions and approvals belong to the unified AP account.
+    actor='AP executive'
+    display_role='AP'
     work={a['id']:worker.route(s,a,display_role) for a in runs}
     for job in runs:
         route=routes[job['id']]
@@ -210,17 +198,12 @@ def view(request:Request,rid:str=''):
                 elif case.get('draft') and case['target']=='Procurement': item['action']='Ask procurement'
             else: item.update(why='Evidence changed. Refresh the recommendation.')
         if route:
-            item.update(mine=route==actor,owner=worker.FIN if route=='AP manager' else 'AP' if route=='AP executive' else route)
-            if route=='Policy missing': item.update(action='Configure approval authority',bucket='Exceptions',mine=actor=='AP executive')
-            elif route=='Waiting': item.update(bucket='Waiting',waiting=True,action='Check response')
-            elif route!=actor: item.update(action='Assigned to '+item['owner'],waiting=True,bucket='Waiting')
-        if item['bucket']=='Exceptions' and not item['mine'] and not item['waiting'] and actor=='AP manager':
-            item.update(bucket='Waiting',waiting=True)
+            item.update(mine=route==actor,owner='AP' if route=='AP executive' else route)
+            if route=='Waiting': item.update(bucket='Waiting',waiting=True,action='Check response')
         item['excess']=sum(max(0,x.get('gross_delta',0)) for x in job.get('comparison',[])) if job.get('verified_overcharge') else 0
         item['summary']={'Ready':'Matched within policy','Failed':'Reading failed','Processing':'Checking PDF',
                          'Duplicate blocked':'Previously approved','Approved':'Recorded for export',
                          'Superseded':'Replaced by revision','Rejected':'Claim rejected'}.get(job['status'],item['why'].split('. ')[0])
-        if route=='Policy missing': item['summary']='Approval policy or manager credential missing'
         if item['waiting']: item['summary']='Awaiting '+item['owner']
         if item['excess'] and job['status']=='Needs review':
             item['summary']=cash(item['excess'])+' overcharge including GST'
@@ -236,7 +219,7 @@ def view(request:Request,rid:str=''):
     owned={a['id'] for a in runs if work[a['id']]['mine']}
     runs.sort(key=lambda a:(a['id'] not in owned,work[a['id']]['bucket']!='Ready'))
     next_run=next((item for item in runs if item!=r and item['id'] in owned),None)
-    return HTMLResponse(env.get_template('desk.html').render(work=work,board=dashboard.summary(runs, work) if page=='queue' else None,human_only=worker.human_only(),ap_cap=central_policy(),policy=worker.policy(s),display_role=display_role,
+    return HTMLResponse(env.get_template('desk.html').render(work=work,board=dashboard.summary(runs, work) if page=='queue' else None,human_only=worker.human_only(),policy=worker.policy(s),display_role=display_role,
         order_lines=orders.overview(s['data'],s['posted'],runs,po) if page=='balances' else None,
         impact=worker.impact(runs,work),task=work[rid] if r else {},can_approve=r and routes[rid]==actor,routes=routes,owned=owned,actor=actor,next_run=next_run,changed=request.query_params.get('changed'),s=s,r=r,runs=runs,
         readiness=release_checks.evidence(s,sources.source_name(),bool(os.getenv('DATABASE_URL')),
@@ -434,31 +417,23 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
     actor=role(request) if sid==sources.CENTRAL else None
     key=f.get('key','')
     require(0<len(key)<100,'Missing request key')
-    if action in ('reset','blank-demo','role'):
+    if action in ('reset','blank-demo'):
         require(sid!=sources.CENTRAL,'Demo only')
-        if action in ('reset','blank-demo'):
-            request.session.update(space=uid(),demo_role='AP executive',csrf=uid())
-            if action=='blank-demo':
-                with workspace(request.session['space']) as (blank,_):
-                    blank['blank_demo']=True
-                    blank['policy']={**worker.policy(blank),'strict':True}
-        else:
-            require(f.get('role') in ('AP executive','AP manager'),'Invalid role')
-            request.session['demo_role']=f['role']
+        request.session.update(space=uid(),csrf=uid())
+        if action=='blank-demo':
+            with workspace(request.session['space']) as (blank,_):
+                blank['blank_demo']=True
+                blank['policy']={**worker.policy(blank),'strict':True}
         return RedirectResponse('/runs/'+rid if rid else '/',303)
     if action=='operator':
         supplied=f.get('token','').encode()
         actor=next((name for name,token in credentials().items() if secrets.compare_digest(supplied,token.encode())),None)
         if not central_enabled() or not actor: raise HTTPException(403,'Invalid workspace credentials')
-        request.session.update(operator=digest(supplied),role=actor,csrf=uid())
+        request.session.update(operator=digest(supplied),role='AP executive',csrf=uid())
         return RedirectResponse('/imports',303)
     if action=='logout':
         request.session.clear()
         return RedirectResponse('/',303)
-    if (actor or request.session.get('demo_role'))=='AP manager' and action in ('resolve-duplicate','verify-round','accept-link','investigate','responded','dispatch','draft','corrections'):
-        raise HTTPException(403,'AP executive required')
-    if actor=='AP manager' and action not in ('approve','reject','policy'):
-        raise HTTPException(403,'Use an AP executive account to manage intake and exceptions.')
     if action in ('connect','sync','backfill'):
         if sid!=sources.CENTRAL: raise HTTPException(403,'Operator sign-in required')
         if action=='connect': return mailbox_sync.authorize(request)
@@ -547,7 +522,10 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             p=worker.policy(s)
             if f.get('toggle'): p['strict']=not p['strict']
             else:
-                try: low,high=int(f.get('limit','')),int(f.get('finance',''))
+                try:
+                    low=int(f.get('limit',''))
+                    # Keep finance optional since the separate AP manager cap is removed.
+                    high=int(f.get('finance','')) if f.get('finance','').strip() else max(low,p['finance'])
                 except ValueError: raise HTTPException(422,'Use whole rupees')
                 require(0<=low<=high<=10**10,'Check approval thresholds')
                 p.update(limit=low,finance=high)
@@ -667,16 +645,12 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
         elif action in ('approve','reject') and rid:
             require(r['status'] in ('Ready','Needs review','Duplicate blocked'),'This review is closed')
             route=approval_route(r,sid==sources.CENTRAL,s)
-            actor=actor or request.session.get('demo_role','AP executive')
-            if actor=='AP manager' and route!='AP manager':
-                raise HTTPException(403,'This decision is not assigned to the manager.')
             if action=='approve':
-                if route and route!=(actor or 'AP executive'):
-                    raise HTTPException(403,'Approval unavailable. Check the assigned approver or workspace policy.')
-                require(r['status']=='Ready' and r['alloc'],'Resolve all findings first')
+                # Single AP account approves every Ready invoice without manager delegation.
+                require(r['status']=='Ready' and r['alloc'] and route=='AP executive','Resolve all findings first')
                 require(not r['competition'] or (reason and f.get('ack')),'Acknowledge competing claims and record your reason')
                 require(not any(a['claim_id']==r['claim'] for a in s['posted']),'Already posted')
-                worker.post(s,r,('Finance Approver' if actor=='AP manager' else 'AP')+' / '+reviewer,key,reason)
+                worker.post(s,r,'AP / '+reviewer,key,reason)
                 balances(s['data'],s['posted'])
             else:
                 require(reason,'Rejection requires a reason')

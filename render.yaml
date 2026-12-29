@@ -18,12 +18,9 @@ services:
         value: "1"
       - key: AP_ACCESS_TOKEN
         generateValue: true
-      - key: AP_MANAGER_TOKEN
-        generateValue: true
+      # Single AP workspace account approves all Ready invoices (AP_MANAGER_TOKEN & cap removed).
       - key: AP_REQUIRE_HUMAN_APPROVAL
         value: "1"
-      - key: AP_APPROVAL_LIMIT_INR
-        sync: false
       - key: OCR_ONLY
         value: "1"
       - key: OMP_THREAD_LIMIT

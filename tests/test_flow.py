@@ -369,19 +369,18 @@ class WorkerFlow(unittest.TestCase):
         self.action('reset')
         self.assertEqual(self.client.get('/erp/json').json(),[])
 
-    def test_manual_role_and_batch(self):
+    def test_manual_single_account_and_batch(self):
+        # Single AP account approves high-value Ready invoices directly without switching to a manager role.
         self.action('policy',toggle='1')
-        self.action('policy',limit='10000',finance='12000')
+        self.action('policy',limit='10000')
         files=[('files',(str(i)+'.pdf',Path('samples/INV-'+i+'.pdf').read_bytes())) for i in ('45-unfamiliar','44')]
         home=self.client.post('/uploads',files=files,data=dict(csrf=self.csrf,key=uid()))
         self.assertEqual(home.status_code,200)
-        self.assertIn('Finance Approver',home.text)
+        self.assertNotIn('Switch to manager',home.text)
         path=re.search(r'data-status="Ready"[^>]+data-url="([^"]+)"',home.text)[1]
         invoice=self.client.get(path)
-        self.action('approve',invoice,code=403)
-        assigned=self.action('role',invoice,role='AP manager')
-        approved=self.action('approve',assigned)
-        self.assertIn('Approved by Finance Approver',approved.text)
+        approved=self.action('approve',invoice)
+        self.assertIn('Approved by AP',approved.text)
         self.assertEqual(len(self.client.get('/erp/json').json()),1)
 
     def test_no_auto_post_on_contention(self):

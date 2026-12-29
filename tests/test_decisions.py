@@ -9,21 +9,21 @@ from fastapi.testclient import TestClient
 from zamp_ap.storage import workspace
 
 class Decisions(unittest.TestCase):
-    def test_default_requires_human_and_configured_central_limit(self):
+    def test_default_requires_human_and_single_account_route(self):
         # Import worker from zamp_ap so policy checks match the packaged app.
         from zamp_ap import worker
         stale={'policy':{'strict':False,'finance':100000}}
         self.assertTrue(worker.policy(stale)['strict'])
-        with patch.dict(os.environ,AP_APPROVAL_LIMIT_INR=''):
-            self.assertEqual(app.approval_route({'status':'Ready'},True,stale),'Policy missing')
+        # Single AP account approves any Ready invoice without needing AP_APPROVAL_LIMIT_INR or a manager token.
+        self.assertEqual(app.approval_route({'status':'Ready'},True,stale),'AP executive')
         client=TestClient(app.app)
         csrf=test_flow.field(client.get('/'),'csrf')
         result=client.post('/policy',data=dict(csrf=csrf,key=app.uid(),toggle='1'))
         self.assertEqual(result.status_code,403)
 
-    def test_signed_roles(self):
+    def test_single_operator_approves_any_ready_invoice(self):
         sid=app.uid()
-        config=dict(AP_ACCESS_TOKEN='a'*32,AP_MANAGER_TOKEN='m'*32,AP_APPROVAL_LIMIT_INR='25000',
+        config=dict(AP_ACCESS_TOKEN='a'*32,
                     PROCUREMENT_XLSX=str(Path('samples/procurement.xlsx').resolve()),PROCUREMENT_SQL='')
         def login(token):
             client=TestClient(app.app)
@@ -33,20 +33,18 @@ class Decisions(unittest.TestCase):
             return client,test_flow.field(signed,'csrf')
         with patch.dict(os.environ,config),patch.object(sources,'CENTRAL',sid),patch.object(app,'central_enabled',return_value=True):
             ap,csrf=login(config['AP_ACCESS_TOKEN'])
-            manager,other=login(config['AP_MANAGER_TOKEN'])
-            page=ap.post('/uploads',data=dict(csrf=csrf,key=app.uid()),
-                         files={'files':('bill.pdf',Path('samples/INV-42.pdf').read_bytes())})
+            ap.post('/uploads',data=dict(csrf=csrf,key=app.uid()),
+                    files={'files':('bill.pdf',Path('samples/INV-42.pdf').read_bytes())})
             with workspace(sid) as (s,_):
                 self.assertFalse(s['posted'])
                 r=next(iter(s['runs'].values()))
                 url='/claims/'+r['id']+'/approve'
                 evidence=app.stamp(r)
-            self.assertNotIn('data-confirm',ap.get('/').text)
-            self.assertIn('data-confirm',manager.get('/').text)
-            self.assertEqual(ap.post(url,data=dict(csrf=csrf,key=app.uid(),stamp=evidence,role='AP manager')).status_code,403)
-            data=dict(csrf=other,key=app.uid(),stamp=evidence,origin='queue')
+            # Single AP account sees direct queue approval and posts cleanly without switching roles.
+            self.assertIn('data-confirm',ap.get('/').text)
+            data=dict(csrf=csrf,key=app.uid(),stamp=evidence,origin='queue')
             for _ in range(2):
-                self.assertEqual(manager.post(url,data=data).url.path,'/')
+                self.assertEqual(ap.post(url,data=data).url.path,'/')
             with workspace(sid) as (s,_):
                 self.assertEqual(len(s['posted']),2)
                 self.assertFalse(s['runs'][r['id']]['decision']['automatic'])

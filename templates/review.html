@@ -65,7 +65,6 @@
 <h3>Supplier could not be matched</h3>
 <p>Compare {{e.supplier.value or 'the printed name'}} and {{e.identity.value or 'the supplier ID'}} with the vendor register.</p>
 {% elif r.round_review and not r.round_verified %}<h3>Verify the round-off</h3><p>{{r.round_review.claim}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Limit &plusmn;&#8377;1</p>
-{% elif routes[r.id]=='Policy missing' %}<h3>Approval is on hold</h3><p>Check the approval limit and manager access for this workspace.</p>
 {% elif r.status=='Ready' %}
 {% if r.competition %}<h3>Check the other claims first</h3><p>Together, these invoices exceed the remaining balance.</p>
 {% else %}<h3>{{'Within the allowed limits' if priced|selectattr('delta')|list else 'Order and receipt checks passed'}}</h3><p>
@@ -197,7 +196,6 @@
 {% if r.case %}<details><summary>Last investigation · {{r.case.state}}</summary>{% for step in r.case.steps %}<p>{{step.tool|replace('_',' ')}} · {{step.found}}</p>{% endfor %}</details>{% endif %}
 {% if active %}{{badge(r.status)}}{% endif %}<h3>{{r.reader}} · Dataset v{{r.snapshot}}</h3>{% for t,msg in r.events %}<div class="event"><small>{{t[:10]}} · {{t[11:23]}} UTC</small>{{msg}}</div>{% endfor %}</div>
 <div hidden data-panel="4">{% if r.ocr_rows %}<div class="row pad"><h3>{{r.ocr_source}} · {{r.ocr_rows|length}} lines</h3><small>Click any row to highlight on PDF</small></div>{{ocr_table()}}{% else %}<div class="pad"><p>No OCR text was saved for this run.</p></div>{% endif %}</div></section></details>
-{% if r.status=='Ready' and not can_approve %}<section class="card pad"><b>{{'Approval policy needs configuration' if routes[r.id]=='Policy missing' else 'Assigned to ' ~ routes[r.id]}}</b><p>Approval is unavailable for this account.</p></section>{% endif %}
 </details>
 {% if active and not task.waiting and not r.requested and ((r.id in owned and (r.status!='Ready' or can_approve)) or (r.status=='Duplicate blocked' and actor=='AP executive')) %}{% for op in ['reject','approve'] if op=='reject' or r.status=='Ready' %}<dialog id="{{op}}"><form method="post" class="stack" action="/claims/{{r.id}}/{{op}}">{{hidden(r)}}
 <div class="row"><h2>{{'Approve invoice' if op=='approve' else 'Reject invoice'}} · {{title}}</h2><button type="button" data-close aria-label="Close">{{icon('x')}}</button></div>
