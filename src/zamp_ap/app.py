@@ -170,7 +170,11 @@ def view(request:Request,rid:str=''):
     if sid==sources.CENTRAL and sources.source_name():
         with workspace(sid) as (existing,_): fresh=existing.get('last_sync')
         if not fresh: sources.sync()
-    with workspace(sid) as (s,_):
+    with workspace(sid) as (s,query):
+        if (sid!=sources.CENTRAL and not s['runs'] and s['dataset']=='Synthetic procurement'
+                and not s.get('blank_demo') and os.getenv('AP_DEMO_HISTORY','0' if os.getenv('AP_TESTING')=='1' else '1')=='1'):
+            from zamp_ap import demo_history
+            demo_history.install(sid,s,query)
         source_guard(s,sid)
         if s['version']==1 and s['dataset']=='Synthetic procurement' and len(s['data']['Vendors'])==1:
             s['data']=seeded()
@@ -402,9 +406,14 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
     actor=role(request) if sid==sources.CENTRAL else None
     key=f.get('key','')
     require(0<len(key)<100,'Missing request key')
-    if action in ('reset','role'):
+    if action in ('reset','blank-demo','role'):
         require(sid!=sources.CENTRAL,'Demo only')
-        if action=='reset': request.session.update(space=uid(),demo_role='AP executive',csrf=uid())
+        if action in ('reset','blank-demo'):
+            request.session.update(space=uid(),demo_role='AP executive',csrf=uid())
+            if action=='blank-demo':
+                with workspace(request.session['space']) as (blank,_):
+                    blank['blank_demo']=True
+                    blank['policy']={**worker.policy(blank),'strict':True}
         else:
             require(f.get('role') in ('AP executive','AP manager'),'Invalid role')
             request.session['demo_role']=f['role']

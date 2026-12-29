@@ -1,4 +1,4 @@
-<div hidden id="queue-version" data-version="{{queue_version}}"></div>
+<div hidden id="queue-version" {% if s.demo_history %}data-demo-history {% endif %}data-version="{{queue_version}}"></div>
 {% if s.sync_error or s.mail_error %}<div class="alert row" id="connection-alert"><span>{{s.sync_error}} {{s.mail_error}} <a href="/imports" class="link">Check connections</a></span><button type="button" aria-label="Dismiss connection warning">{{icon('x',18)}}</button></div>{% endif %}
 <div class="row dashboard-head flex-wrap gap-3"><div><h1>Dashboard</h1><p>{{'Individual approval' if central or policy.strict else 'Tier 0 active up to ' ~ amount(policy.limit)}} &middot; {{display_role}} workspace</p></div>
 <div class="actions">{% if not central %}
@@ -7,6 +7,15 @@
 {% if not runs %}<form method="post" action="/morning">{{hidden()}}<button class="primary">{{icon('play',14)}} Morning AP Inbox &middot; 6 PDFs</button></form>{% endif %}
 {% else %}<a class="link" href="/imports">{{s.gmail.email if s.gmail else 'Connect Gmail'}}</a>{% endif %}
 <button class="secondary" data-open="settings">Settings</button></div></div>
+{% if s.demo_history and not central %}
+<section class="card pad row flex-wrap gap-3">
+<div><b>Sample workspace</b><p>Five example runs with simulated decisions. Download these bills and upload the original first.</p></div>
+<div class="actions flex-wrap"><a class="link" href="/static/demo.mp4" target="_blank" rel="noopener">Watch demo</a>
+<a class="link" href="/samples/INV-81.pdf" download>Original PDF</a>
+<a class="link" href="/samples/INV-81A.pdf" download>Renumbered PDF</a>
+<form method="post" action="/blank-demo">{{hidden()}}<button class="secondary">Start empty workspace</button></form></div>
+</section>
+{% endif %}
 <dialog id="settings"><div class="pad stack"><div class="row"><h2>Approval settings</h2><button data-close aria-label="Close">{{icon('x')}}</button></div>
 {% if central or human_only %}
 <p>Every approval requires confirmation. The limit applies to the gross invoice amount before advances.</p>

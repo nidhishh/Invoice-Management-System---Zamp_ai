@@ -4,7 +4,7 @@ const all = (q, root = document) => Array.from(root.querySelectorAll(q));
 const upload = $('#upload');
 const fileInput = $('input[type=file]', upload);
 let busy = false;
-let filter = 'Open';
+let filter = $('[data-demo-history]') ? 'All' : 'Open';
 let noticeTimer;
 function notify(text) {
   const box = $('#notice');

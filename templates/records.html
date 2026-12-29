@@ -1,7 +1,7 @@
 {% if page=='balances' %}
 {% include 'orders.html' %}
 <details class="card pad mt-5"><summary>Approval history and advances</summary>
-<section class="card mt-5 scroll"><h2 class="pad">Approved allocations</h2><table><thead><tr><th>Invoice</th><th>PO</th><th>GRN</th><th>Quantity</th><th>Gross billed</th><th>Net PPV</th></tr></thead>
+<section class="card mt-5 scroll"><h2 class="pad">Approved allocations</h2><table><thead><tr><th>Invoice</th><th>PO</th><th>GRN</th><th>Quantity</th><th>Gross billed</th><th>Price difference before tax</th></tr></thead>
 {% for a in s.data.Prior_Approvals+s.posted %}<tr><td>{{a.invoice_number}}</td><td>{{a.po_id}}</td><td>{{a.receipt_id}}</td><td>{{a.qty}}</td><td>{{cash(D(a.gross)*100)}}</td><td>{{cash(D(a.ppv)*100) if a.ppv is defined else '—'}}</td></tr>{% endfor %}</table></section>
 {% if free %}<section class="card pad mt-5"><h2>Available advances</h2>{% for k,v in free.items() %}<p>{{k}} · {{cash(v)}}</p>{% endfor %}</section>{% endif %}
 </details>
