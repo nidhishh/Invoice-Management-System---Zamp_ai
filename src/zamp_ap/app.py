@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+import subprocess, httpx
 import hashlib, io, json, os, secrets, copy, re
 from datetime import datetime,timezone
 from pathlib import Path
@@ -310,16 +312,31 @@ def process(sid,rid,attempt):
         text_pages={n for n,p in enumerate(pdf.pages,1) if (p.extract_text() or '').strip()}
         has_text=bool(text_pages)
         mixed=0<len(text_pages)<count
-        # Run independent extraction/OCR first so image-only scans can be parsed without Gemini.
-        raw_rows=reader.independent(raw,deadline=deadline)
+        outage=None
+        result=None
+        if ai:
+            # Only the network reader runs in a thread. PDF rendering stays on this worker.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                model=pool.submit(reader.model,raw,count,deadline=deadline-10)
+                try:
+                    raw_rows=reader.independent(raw,deadline=deadline-10)
+                except (OSError,subprocess.SubprocessError):
+                    raw_rows=[]
+                try:
+                    result=model.result()
+                except (httpx.HTTPError,OSError,ValueError,KeyError,IndexError):
+                    if not raw_rows: raise
+                    outage='Gemini'
+                    label='Local PDF' if has_text else 'Tesseract OCR'
+                if not raw_rows: outage='Independent PDF reader'
+        else:
+            raw_rows=reader.independent(raw,deadline=deadline-10)
         ocr_rows=reader.ocr_lines(raw_rows)
         # Label text-layer extraction vs Tesseract OCR so reviewers know which engine produced the lines.
         ocr_source='PDF text layer' if has_text else ('Tesseract OCR' if ocr_rows else 'No OCR available')
         if mixed: ocr_source='PDF text + scan'
-        single_reader=False
-        if ai:
-            result=reader.model(raw,count,deadline=deadline)
-        elif has_text:
+        single_reader=bool(outage)
+        if result is None and has_text:
             label='Local PDF'
             result=reader.local(pdf)
             if not result[1] and not mixed:
@@ -327,13 +344,13 @@ def process(sid,rid,attempt):
                 label='Local layout reader'
                 result=reader.parse_ocr(raw_rows)
                 single_reader=True
-        else:
+        elif result is None:
             # Single-reader OCR parses structured fields for review but still requires human/dual-reader sign-off.
             result=reader.parse_ocr(raw_rows)
             single_reader=True
         stage(1,f'{label} · {len(result[1])} goods rows',pages=count,reader=label)
         fields=reader.verify(result,raw_rows)
-        if ai and len(text_pages)<count:
+        if ai and not outage and len(text_pages)<count:
             from zamp_ap import recovery
             reader.recover_scan(raw,result,fields,set(range(1,count+1))-set(text_pages),deadline)
             if 1 not in text_pages:
@@ -367,6 +384,17 @@ def process(sid,rid,attempt):
                 r['events'].append([now(),'Evidence recovery / '+step['tool']+' / '+result])
             if fields.get('recovery_steps'): r['manual_only']=True
             r['status']='Needs review'
+            if outage:
+                # Evaluate a snapshot so provisional claims never reserve receipts or route mail.
+                preview=copy.deepcopy(s)
+                provisional=find(preview,rid)
+                refresh(preview,provisional)
+                for key in ('checks','stages'):
+                    r[key]=provisional[key]
+                r.update(status='Failed',reader_outage=outage)
+                r['stages'][1 if outage=='Gemini' else 2].update(status='flagged',summary=outage+' unavailable')
+                r['events'].append([now(),outage+' unavailable. Saved provisional reading from '+label])
+                return
             refresh(s,r,advance)
             r['stages'][5]['duration_ms']=round((perf_counter()-clock)*1000,2)
             for step in r['stages'][3:]:
@@ -606,6 +634,7 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             background.add_task(process,sid,rid,1)
         elif action=='retry' and rid:
             require(r['status']=='Failed','Only failed runs can retry')
+            r.pop('reader_outage',None)
             r.update(status='Processing',attempt=r['attempt']+1,stages=pipeline.start(),started=now())
             r['events'].append([now(),'Retry requested'])
             background.add_task(process,sid,rid,r['attempt'])

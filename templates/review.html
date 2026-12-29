@@ -15,7 +15,12 @@
 <div class="frame">{% if r.pages %}<div class="sheet"><img id="pdf" alt="Original invoice" src="/runs/{{r.id}}/source?page=1"><div id="mark" hidden></div></div>{% else %}{{icon('file-text',42)}}{% endif %}</div></div></section></div>
 <div class="min-w-0 space-y-4">
 {% if r.status=='Processing' %}<section class="card pad"><h2>Review in progress</h2><p id="progress" aria-live="polite">Reading the uploaded invoice…</p></section>
-{% elif r.status=='Failed' %}<section class="card pad"><h2>Reader failed</h2><p>{{r.events[-1][1]}}</p><form class="mt-4" action="/claims/{{r.id}}/retry" method="post">{{hidden(r)}}<button class="primary">Retry reading</button></form></section>
+{% elif r.status=='Failed' %}<section class="card pad">{% if r.reader_outage %}
+<h2>{{r.reader_outage}} unavailable</h2>
+<p>{{r.reader}} saved a provisional reading. Approval is on hold until verification succeeds.</p>
+<table><tbody>{% for name,field in r.evidence.items() if field.value %}<tr><th>{{name}}</th><td>{{field.value}}</td></tr>{% endfor %}</tbody></table>
+<details><summary>Preliminary checks</summary>{% for check in r.checks %}<p>{{check.name}} &middot; {{'Passed' if check.ok else 'Needs review'}}</p>{% endfor %}</details>
+{% else %}<h2>Reader failed</h2><p>{{r.events[-1][1]}}</p>{% endif %}<form class="mt-4" action="/claims/{{r.id}}/retry" method="post">{{hidden(r)}}<button class="primary">Retry reading</button></form></section>
 {% else %}
 
 {% set case=task.get('case',{}) %}

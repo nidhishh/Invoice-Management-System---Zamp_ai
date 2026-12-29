@@ -448,6 +448,19 @@ class Integration(unittest.TestCase):
                 self.assertEqual(len(s['runs']),2)
                 self.assertFalse(s['posted'])
 
+    def test_independent_timeout_preserves_model_reading(self):
+        result=reader.local(reader.PdfReader('samples/INV-42.pdf'))
+        with patch.object(app,'gemini_enabled',return_value=True), patch.object(reader,'independent',side_effect=TimeoutError), patch.object(reader,'model',return_value=result) as model:
+            page=self.flow.upload(42)
+        model.assert_called_once()
+        run=self.run_data(page)
+        self.assertEqual(run['status'],'Failed')
+        self.assertTrue(run['checks'])
+        self.assertIn('Independent PDF reader unavailable',page.text)
+        self.assertIn('INV-42',page.text)
+        self.assertNotIn('id="confirm"',page.text)
+        self.assertEqual(self.run_data(self.decide(page,'retry'))['status'],'Ready')
+
     def test_model_failure_requires_explicit_retry(self):
         import httpx
         with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',side_effect=httpx.ReadTimeout('secret')):
@@ -455,6 +468,8 @@ class Integration(unittest.TestCase):
             self.assertEqual(self.run_data(page)['status'],'Failed')
             self.assertNotIn('id="confirm"',page.text)
             self.assertNotIn('secret',page.text)
+            self.assertIn('Gemini unavailable',page.text)
+            self.assertIn('INV-42',page.text)
         result=self.decide(page,'retry')
         self.assertEqual(self.run_data(result)['status'],'Ready')
         self.assertEqual(self.run_data(result)['attempt'],2)
