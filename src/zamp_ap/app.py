@@ -1,4 +1,4 @@
-import hashlib, io, json, os, secrets, copy
+import hashlib, io, json, os, secrets, copy, re
 from datetime import datetime,timezone
 from pathlib import Path
 from fastapi import FastAPI, Request, BackgroundTasks, HTTPException, Depends
@@ -405,7 +405,7 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
     if action=='logout':
         request.session.clear()
         return RedirectResponse('/',303)
-    if (actor or request.session.get('demo_role'))=='AP manager' and action in ('accept-link','investigate','responded','dispatch','draft','corrections'):
+    if (actor or request.session.get('demo_role'))=='AP manager' and action in ('verify-round','accept-link','investigate','responded','dispatch','draft','corrections'):
         raise HTTPException(403,'AP executive required')
     if actor=='AP manager' and action not in ('approve','reject','policy'):
         raise HTTPException(403,'Use an AP executive account to manage intake and exceptions.')
@@ -459,7 +459,21 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             if f.get('stamp')!=stamp(r):
                 return RedirectResponse('/runs/'+rid+'?changed=1',303)
         reason=f.get('reason','').strip()
-        if action in ('investigate','accept-link') and rid:
+        if action=='verify-round' and rid:
+            proof=r.get('round_review')
+            require(proof and r['status']=='Needs review' and not r.get('round_verified')
+                    and not r.get('requested') and r.get('followup',{}).get('state')!='dispatched',
+                    'Refresh the invoice before verifying.')
+            value=f.get('amount','').strip()
+            require(f.get('confirmed') and re.fullmatch(r'[+-]?[01](?:\.[0-9]{1,2})?',value),
+                    'Confirm the signed amount printed on the PDF.')
+            amount_paise=int(D(value)*100)
+            expected=proof['expected']
+            require(allowed_rounding(amount_paise,expected),'Check the sign and the one rupee rounding limit.')
+            r.update(manual_only=True,round_verified=dict(proof=proof,actor=reviewer,time=now(),amount=amount_paise))
+            r['events'].append([now(),f"{reviewer} verified {cash(amount_paise)} round-off against PDF. Calculated {cash(expected)}, residual {cash(expected-amount_paise)} within INR 1."])
+            refresh(s)
+        elif action in ('investigate','accept-link') and rid:
             require(r['status']=='Needs review' and not r.get('requested') and
                     r.get('followup',{}).get('state')!='dispatched','Return this invoice to review first')
             if action=='investigate':
@@ -579,6 +593,7 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             revision=copy.deepcopy(r)
             revision.update(id=new,parent=rid,status='Needs review',manual_only=True)
             revision.pop('followup',None)
+            revision.pop('round_verified',None)
             revision.pop('links',None)
             revision.pop('case',None)
             value=f.get('value','').strip()

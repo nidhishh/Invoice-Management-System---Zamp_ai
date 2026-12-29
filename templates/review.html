@@ -33,6 +33,7 @@
 <div>
 {% if r.decision %}<h3>{{r.status}} by {{r.decision.actor}}</h3><p>{{r.decision.reason or 'No payment was sent.'}}</p>
 {% elif task.waiting %}<h3>Waiting for {{r.followup.to if r.followup else task.owner}}</h3><p>{{'Check the request or record a reply in Details.' if r.followup else 'This invoice is assigned to another reviewer.'}}</p>
+{% elif r.round_review and not r.round_verified %}<h3>Verify the round-off</h3><p>{{r.round_review.claim}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Limit &plusmn;&#8377;1</p>
 {% elif routes[r.id]=='Policy missing' %}<h3>Approval is on hold</h3><p>Check the approval limit and manager access for this workspace.</p>
 {% elif r.status=='Ready' %}
 {% if r.competition %}<h3>Check the other claims first</h3><p>Together, these invoices exceed the remaining balance.</p>
@@ -53,28 +54,31 @@
 {% else %}<h3>{{task.action}}</h3><p>{{task.why}}</p>{% endif %}
 </div></div>
 {% if task.excess and r.competition and active and not task.waiting %}<p class="conflict">Other claims also exceed the remaining balance. Check them in Details.</p>{% endif %}
-{% if active and not task.waiting and not link %}
-{% for entry in review_ui.comparison_lines(r) %}
-{% set line=entry.line %}
-<section class="comparison">
-<div class="row"><b>{{line.code}} &middot; {{line.po}}</b><small>Receipt {{line.receipt}}{% if entry.unit %} &middot; {{entry.unit}}{% endif %}</small></div>
-{% for name,num in entry.quantities %}
-<label>{{name}}<meter min="0" max="{{entry.peak}}" value="{{num}}"></meter><b>{{num}}</b></label>
-{% endfor %}
-{% if line.delta is defined and line.delta!=0 %}
-<div class="rates{{' higher' if line.delta>0 else ''}}"><b>Unit price before GST</b>
-{% set high=[D(line.net_rate),D(line.po_rate)]|max %}
-{% for label,rate in [('Agreed',line.po_rate),('Billed',line.net_rate)] %}
-<label>{{label}}<meter min="0" max="{{high}}" value="{{rate}}"></meter><b>{{amount(rate)}}</b></label>
-{% endfor %}</div>
+{% if r.round_verified and r.round_review %}
+<p class="pad">Verified {{cash(r.round_verified.amount)}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Difference {{cash(r.round_review.expected-r.round_verified.amount)}} within &plusmn;&#8377;1</p>
 {% endif %}
-</section>
-{% endfor %}{% endif %}
+{% if active and not task.waiting and not link %}
+{% set lines=review_ui.comparison_lines(r) %}
+{% if lines %}<div class="scroll"><table class="match-summary"><thead><tr><th>Item / PO / Receipt</th><th>Ordered / Received / Billed</th><th>Net rate</th></tr></thead><tbody>
+{% for entry in lines %}{% set line=entry.line %}
+<tr><td><b>{{line.code}}</b><br><small>{{line.po}} &middot; {{line.receipt}}</small></td>
+<td>{{entry.quantities|map(attribute=1)|join(' / ')}} {{entry.unit or ''}}</td>
+<td>{% if line.delta is defined %}{{amount(line.net_rate)}}{% if line.delta %}<br><small>Agreed {{amount(line.po_rate)}}</small>{% endif %}{% else %}Unverified{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>{% endif %}{% endif %}
 {% if active and not task.waiting and not r.requested and ((r.id in owned and (r.status!='Ready' or can_approve)) or (r.status=='Duplicate blocked' and actor=='AP executive')) %}
 <div class="actions choice-actions">
-{% if r.status=='Ready' %}<button class="primary" data-open="approve">{{'Review competing claims' if r.competition else 'Approve invoice'}}</button>
+{% if r.round_review and not r.round_verified %}<button disabled title="Verify the printed amount first">Accept</button>{% endif %}
+{% if r.status=='Ready' %}<button class="primary" data-open="approve">{{'Review competing claims' if r.competition else 'Accept'}}</button>
 {% elif r.status=='Needs review' %}
-{% if link %}<button class="primary" data-open="confirm-link">Review match with {{link.po}}</button>
+{% if r.round_review and not r.round_verified %}
+<button class="primary" data-open="verify-round">Verify</button>
+<dialog id="verify-round"><form method="post" class="stack" action="/claims/{{r.id}}/verify-round">{{hidden(r)}}
+<h2>Verify round-off</h2><p>{{r.round_review.claim}}</p>
+<label>Printed amount (INR)<input name="amount" type="number" min="-1" max="1" step="0.01" required value="{{'%.2f'|format(r.round_review.hint/100)}}" oninput="this.form.querySelector('output').value=this.value ? (({{r.round_review.expected}} - Math.round(this.valueAsNumber*100))/100).toFixed(2) : '';this.form.confirmed.checked=false"></label>
+<p>Calculated {{cash(r.round_review.expected)}} &middot; Difference INR <output>{{'%.2f'|format((r.round_review.expected-r.round_review.hint)/100)}}</output></p>
+<label><input type="checkbox" name="confirmed" required> I verified this amount on the PDF and accept the difference within &plusmn;&#8377;1. The invoice total stays unchanged.</label>
+<div class="actions"><button type="button" data-close class="secondary">Cancel</button><button class="primary">Verify</button></div></form></dialog>
+{% elif link %}<button class="primary" data-open="confirm-link">Review match with {{link.po}}</button>
 <dialog id="confirm-link"><form method="post" class="stack" action="/claims/{{r.id}}/accept-link">{{hidden(r)}}<h2>Confirm {{link.po}} and {{link.receipt}}</h2><p>This checks the invoice again without approving it.</p><label>Why is this the right order?<input required name="reason"></label><div class="actions"><button class="secondary" type="button" data-close>Cancel</button><button class="primary">Confirm {{link.po}} / {{link.receipt}} and recheck</button></div></form></dialog>
 {% elif task.target!='AP' or task.excess %}<button class="primary" onclick="document.getElementById('more').open=true;document.getElementById('clarification').open=true;document.getElementById('vendor-draft').focus()">{{'Review correction request' if task.excess else 'Ask ' ~ task.target|lower ~ ' to confirm'}}</button>
 {% else %}<button class="primary" onclick="document.getElementById('more').open=true;document.getElementById('evidence').open=true;document.getElementById('evidence').scrollIntoView()">Review evidence</button>{% endif %}

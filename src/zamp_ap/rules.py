@@ -75,6 +75,9 @@ def tax_evidence(r,summary=None):
 def cash(p):
     return f"₹{D(p)/100:,.2f}"
 
+def allowed_rounding(amount,expected):
+    return abs(amount)<=100 and abs(expected)<=100 and amount*expected>=0 and abs(expected-amount)<=100
+
 def within(delta, expected):
     return abs(delta)<=200000 and abs(delta)*100<=expected*2
 
@@ -263,6 +266,7 @@ def review(state,r,now,advance=None):
         consistent=all_net and all_gross and gst is not False and gst==gross_sum-net_sum
         check('GST components',consistent and (derived or (read('tax') is not None and money(read('tax'))==gst)),
               'Verify GST components against the PDF' if gst is False else 'PDF component total '+cash(gst))
+    r.pop('round_review',None)
     r['round_off_paise']=0
     if all_gross and read('gross') is not None:
         diff=money(read('gross'))-gross_sum
@@ -273,8 +277,24 @@ def review(state,r,now,advance=None):
             if match: return money(match[1]+match[2].replace(',',''))
         if printed:
             valid=len(printed)==1 and rounding(printed[0])==diff and abs(diff)<=100
-            check('Printed rounding',valid,'Check printed adjustment against '+cash(diff))
+
             claims=[x for x in r['components'] if re.search(r'\bround[\s-]*off\b',x,re.I)]
+            detail='Check printed adjustment against '+cash(diff)
+            def ambiguous(text):
+                m=re.fullmatch(r'\s*round[\s-]*off\s*:?\s*(?:\u20b9|INR|Rs\.?)?\s*([+-]?)\s*0[:;](\d{2})\s*',text,re.I)
+                if m: return int(m[1]+m[2])
+            hint=ambiguous(printed[0])
+            if (len(printed)==len(claims)==1 and hint is not None and abs(diff)<=100
+                    and component_claim(claims[0],r['ocr_rows'],ambiguous)==hint):
+                proof=dict(source=r['hash'],claim=claims[0],expected=diff,hint=hint)
+                r['round_review']=proof
+                decision=r.get('round_verified',{})
+                if decision.get('proof')==proof and allowed_rounding(decision['amount'],diff):
+                    valid=True
+                    amount=decision['amount']
+                    detail=f"Verified {cash(amount)} by {decision['actor']} / calculated {cash(diff)} / residual {cash(diff-amount)}"
+                    r['validated_components'].extend(claims)
+            check('Printed rounding',valid,detail)
             if valid and len(claims)==1 and component_claim(claims[0],r['ocr_rows'],rounding)==diff:
                 r['validated_components'].extend(claims)
     for name,amount,valid in [('net',net_sum,all_net),('gross',gross_sum,all_gross),('tax',gross_sum-net_sum,all_gross and all_net)]:

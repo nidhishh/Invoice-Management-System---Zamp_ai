@@ -15,6 +15,35 @@ def fixture(raw=None):
     return s,r
 
 class Reliability(unittest.TestCase):
+    def test_round_review(self):
+        flow=test_flow.Flow()
+        sid=app.uid()
+        flow.setUp()
+        with patch('zamp_ap.app.session',return_value=sid):
+            page=flow.upload()
+            rid=page.url.path.split('/')[-1]
+            with workspace(sid) as (s,_):
+                r=s['runs'][rid]
+                r['evidence']['gross']['value']='47200.31'
+                r['components'].append('Round Off: Rs. 0:31 (page 1)')
+                r['ocr_rows'].append(dict(text='Round Off: Rs. 0:31',page=1,box=None))
+            page=flow.c.get(page.url)
+            self.assertIn('id="verify-round"',page.text)
+            for amount in ('1.01','-0.30','0.30'):
+                result=flow.c.post(flow.route(page,'verify-round'),data=flow.form(page,confirmed='yes',amount=amount))
+                if amount!='0.30': self.assertGreaterEqual(result.status_code,400)
+            self.assertIn('Ready for approval',result.text)
+            self.assertIn('data-open="approve"',result.text)
+            self.assertIn('Difference \u20b90.01',result.text)
+            with workspace(sid) as (s,_):
+                r=s['runs'][rid]
+                self.assertEqual(r['round_verified']['amount'],30)
+                self.assertEqual(r['round_off_paise'],31)
+                self.assertFalse(s['posted'])
+                r['components'].append('Unknown charge')
+                rules.refresh(s)
+                self.assertEqual(r['status'],'Needs review')
+
     def test_split(self):
         for text,ok in [('CGST 9%: 3600.00|SGST (9%) 3,600.00',True),('CGST 3600|UTGST 3600',True),
                         ('IGST 7200',True),('CGST 3600',False),('CGST 3600|SGST 3000',False),

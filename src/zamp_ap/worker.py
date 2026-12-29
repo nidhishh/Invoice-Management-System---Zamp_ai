@@ -83,6 +83,8 @@ def issue(r):
         task=r['internal_assignment']
         return task['action'],task['target'],task['reason']
     bad=[c['name'] for c in r.get('checks',[]) if not c['ok']]
+    if 'Printed rounding' in bad and r.get('round_review'):
+        return ('Verify round-off','AP','Confirm the printed amount against the PDF.')
     if 'Procurement sync' in bad: return ('Refresh source','Procurement','The purchasing source is stale or unavailable. Restore the connection and sync before approval.')
     if r.get('link_hold'): return ('Match reply','AP','The reply has no unique parent. Check the thread and supplier before linking it.')
     if any(k.startswith(('Reading','Dual-reader')) for k in bad): return ('Verify reading','AP','The readers could not verify every field. Check the highlighted source before correcting a transcription.')
