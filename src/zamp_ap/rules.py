@@ -1,5 +1,5 @@
 # Package-qualified imports so rules resolves siblings under zamp_ap.
-from zamp_ap import advances
+from zamp_ap import advances, controls
 from zamp_ap.pipeline import check_stages
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta, date
@@ -168,6 +168,9 @@ def review(state,r,now,advance=None):
         if same and other['status']=='Approved': duplicate=True
         if same or (vid and other.get('vendor')==vid and inv==normalize(other['evidence']['invoice']['value'])):
             copies.append(other['claim'])
+    r.pop('control_hold',None)
+    if copies:
+        r['control_hold']=dict(name='Possible duplicate',detail='Compare the supplier, date, amount and billed lines with the existing claim before paying.')
     check('Duplicate risk',not copies if inv and vid else None,'Compare '+', '.join(sorted(set(copies))) if copies else ('No matching claim' if inv and vid else 'Verify supplier and invoice number'))
     r['vendor']=vid
     if advance: advance(4)
@@ -344,6 +347,7 @@ def refresh(state,active=None,advance=None):
     pending=[r for r in state['runs'].values() if r['status'] in ('Ready','Needs review','Duplicate blocked')]
     now=datetime.now(timezone.utc)
     for r in pending: review(state,r,now,advance if active is r else None)
+    controls.check_renumbered(state,pending)
     for r in pending: check_stages(r)
     groups=defaultdict(dict)
     for r in pending:

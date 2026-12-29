@@ -11,7 +11,7 @@ from zamp_ap.paths import ENV_FILE, SECRET_FILE, STATIC_DIR, SAMPLES_DIR, TEMPLA
 from zamp_ap.storage import workspace,document,initialize,transaction
 from zamp_ap.procurement import imported,balances,D,key as po_key,receipt
 from zamp_ap.rules import refresh,cash,allowed_rounding
-from zamp_ap import supplier
+from zamp_ap import supplier, controls
 from zamp_ap import orders, review_ui, dashboard, agent, worker, release_checks, reader, pipeline, advances, intake, sources, mailbox_sync, sheet_agent
 import threading, time
 from time import perf_counter
@@ -219,6 +219,8 @@ def view(request:Request,rid:str=''):
         if item['excess'] and job['status']=='Needs review':
             item['summary']=cash(item['excess'])+' overcharge including GST'
             if item['waiting']: item['summary']+=' · Awaiting '+item['owner']
+        if job.get('duplicate_matches'):
+            item['summary']='Possible repeat bill'
         if job.get('competition'): item['summary']+=' · Claims exceed available balance'
     at=datetime.now(timezone.utc)
     for job in runs:
@@ -416,7 +418,7 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
     if action=='logout':
         request.session.clear()
         return RedirectResponse('/',303)
-    if (actor or request.session.get('demo_role'))=='AP manager' and action in ('verify-round','accept-link','investigate','responded','dispatch','draft','corrections'):
+    if (actor or request.session.get('demo_role'))=='AP manager' and action in ('resolve-duplicate','verify-round','accept-link','investigate','responded','dispatch','draft','corrections'):
         raise HTTPException(403,'AP executive required')
     if actor=='AP manager' and action not in ('approve','reject','policy'):
         raise HTTPException(403,'Use an AP executive account to manage intake and exceptions.')
@@ -470,7 +472,9 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             if f.get('stamp')!=stamp(r):
                 return RedirectResponse('/runs/'+rid+'?changed=1',303)
         reason=f.get('reason','').strip()
-        if action=='verify-round' and rid:
+        if action=='resolve-duplicate' and rid:
+            controls.resolve_duplicate(r,f.get('other',''),reason,reviewer,now(),require)
+        elif action=='verify-round' and rid:
             proof=r.get('round_review')
             require(proof and r['status']=='Needs review' and not r.get('round_verified')
                     and not r.get('requested') and r.get('followup',{}).get('state')!='dispatched',

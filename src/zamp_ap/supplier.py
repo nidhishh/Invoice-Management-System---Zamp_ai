@@ -5,7 +5,7 @@ import httpx
 from zamp_ap import intake
 
 def prepare(s,r):
-    if (r['status']!='Needs review' or r.get('competition') or r.get('internal_assignment')
+    if (r.get('control_hold') or r['status']!='Needs review' or r.get('competition') or r.get('internal_assignment')
             or r.get('followup') or r.get('requested') or r.get('parent') or r.get('link_hold')
             or r.get('single_reader') or r.get('round_review') or r.get('child')
             or r.get('vendor_status')!='approved' or s.get('sync_error')

@@ -79,6 +79,9 @@ def recall(s,r,reason,actor):
     advances.remaining(s)
 
 def issue(r):
+    if r.get('control_hold'):
+        hold=r['control_hold']
+        return hold['name'],'AP',hold['detail']
     if r.get('internal_assignment') and r['status']=='Needs review':
         task=r['internal_assignment']
         return task['action'],task['target'],task['reason']

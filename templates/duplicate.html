@@ -1,0 +1,32 @@
+{% for match in r.duplicate_matches|default([]) %}
+<section class="stack">
+  <h3 class="match-title">Compare claims &middot; {{cash(match.current.total)}} at risk</h3>
+  <div class="scroll">
+    <table class="match-summary">
+      <thead><tr><th>This invoice</th><th>Matching claim</th></tr></thead>
+      <tbody><tr>
+        {% for item in [match.current, match.other] %}
+        <td>
+          <b>{{item.invoice}}</b> &middot; {{cash(item.total)}}<br>
+          <small>{{item.date or 'Imported approval'}}</small>
+          {% for po, line, receipt, receipt_line, qty in item.lines %}
+          <p>{{po}} / {{line}} &middot; {{receipt}} / {{receipt_line}} &middot; Qty {{qty}}</p>
+          {% endfor %}
+          {% if item.id %}<a class="link" href="/runs/{{item.id}}/source" target="_blank" rel="noopener">Open PDF</a>{% endif %}
+        </td>
+        {% endfor %}
+      </tr></tbody>
+    </table>
+  </div>
+  {% if actor=='AP executive' and not task.waiting and not r.requested %}
+  <details>
+    <summary>These are separate purchases</summary>
+    <form class="stack" method="post" action="/claims/{{r.id}}/resolve-duplicate">
+      {{hidden(r)}}<input type="hidden" name="other" value="{{match.other.claim}}">
+      <label>What evidence confirms a separate obligation?<textarea name="reason" rows="2" required></textarea></label>
+      <button class="secondary">Record reason and recheck</button>
+    </form>
+  </details>
+  {% endif %}
+</section>
+{% endfor %}
