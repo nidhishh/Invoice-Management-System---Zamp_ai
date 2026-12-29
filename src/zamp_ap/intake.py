@@ -1,5 +1,5 @@
 """One durable intake path for emailed PDFs, manual uploads and replacements."""
-import hashlib, secrets
+import hashlib, secrets, re
 from datetime import datetime,timezone
 from email import policy
 from email.parser import BytesParser
@@ -49,6 +49,20 @@ def ingest(sid,s,q,raw,message_id,thread):
     if message_id in seen: return []
     parts=list(email_parts(raw,message_id,thread))
     ids=[]
+    msg=BytesParser(policy=policy.default).parsebytes(raw,headersonly=True)
+    tags=re.findall(r'\[AP-([0-9a-f]{32})\]',str(msg.get('Subject','')))
+    matches=[r for r in s['runs'].values() if len(tags)==1 and
+             r.get('followup',{}).get('token')==tags[0] and not r.get('child')]
+    parent_run=matches[0] if len(matches)==1 else None
+    if parent_run:
+        follow=parent_run['followup']
+        valid=(parent_run['status']=='Needs review' and follow['state']=='dispatched'
+               and len(msg.get_all('From',[]))==1 and len(msg['From'].addresses)==1
+               and parseaddr(str(msg['From']))[1].casefold()==follow['recipient']
+               and bool(msg.get('In-Reply-To') or msg.get('References')))
+        if valid and not parts:
+            follow['reply']='Reply received without a PDF. Review the email.'
+            parent_run['events'].append([now(),follow['reply']])
     for name,pdf,mail in parts:
         if not pdf.startswith(b'%PDF-') or len(pdf)>8_000_000:
             s.setdefault('mail_errors',{})[message_id]='Invalid PDF or attachment over 8 MB'
@@ -57,11 +71,19 @@ def ingest(sid,s,q,raw,message_id,thread):
                r.get('mail',{}).get('message')!=message_id and not r.get('child')]
         candidates=[r for r in prior if (r['status']=='Rejected' or (r['status']=='Needs review' and r.get('followup',{}).get('to')=='Supplier' and r['followup']['state']=='dispatched')) and r['mail']['sender']==mail['sender'] and mail['sender']]
         parent=candidates[0]['id'] if len(parts)==len(prior)==len(candidates)==1 else ''
+        if tags:
+            parent=parent_run['id'] if parent_run and valid and len(parts)==1 else ''
+        elif parent and s['runs'][parent].get('followup',{}).get('token'):
+            parent=''
         rid=create(sid,s,q,name,pdf,parent,mail)
         r=s['runs'][rid]
         if parent:
+            if tags:
+                r['manual_only']=True
+                follow['reply']='PDF received and linked for rechecking.'
+                parent_run['events'].append([now(),follow['reply']])
             r['events'].append([now(),'Linked replacement from same thread and sender. Revalidating.'])
-        elif prior or mail['reply']:
+        elif tags or prior or mail['reply']:
             r['link_hold']='Confirm the rejected claim or identify this as a separate invoice.'
         ids.append(rid)
     seen[message_id]=ids

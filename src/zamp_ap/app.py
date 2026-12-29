@@ -10,7 +10,8 @@ from jinja2 import Environment,FileSystemLoader,select_autoescape
 from zamp_ap.paths import ENV_FILE, SECRET_FILE, STATIC_DIR, SAMPLES_DIR, TEMPLATES_DIR
 from zamp_ap.storage import workspace,document,initialize,transaction
 from zamp_ap.procurement import imported,balances,D,key as po_key,receipt
-from zamp_ap.rules import refresh,cash
+from zamp_ap.rules import refresh,cash,allowed_rounding
+from zamp_ap import supplier
 from zamp_ap import orders, review_ui, dashboard, agent, worker, release_checks, reader, pipeline, advances, intake, sources, mailbox_sync, sheet_agent
 import threading, time
 from time import perf_counter
@@ -263,6 +264,16 @@ def investigate(sid,rid,expected):
         if r.get('case'): r.setdefault('past_cases',[]).append(r['case'])
         r['case']=result
         r['events'].append([now(),result['mode']+' / '+result['state']])
+
+        job=supplier.reserve(s,r) if sid==sources.CENTRAL else None
+    if job:
+        sent=supplier.deliver(job)
+        with workspace(sid) as (s,_):
+            r=find(s,rid)
+            follow=r.get('followup',{})
+            if follow.get('token')!=job['token']: return
+            follow.update(state='dispatched' if sent else 'failed',time=now())
+            r['events'].append([now(),'Supplier request accepted by provider' if sent else 'Supplier delivery unconfirmed. Check before resending.'])
 
 def process(sid,rid,attempt):
     deadline=time.monotonic()+180

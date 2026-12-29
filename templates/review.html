@@ -22,6 +22,12 @@
 {% set link=case.get('proposal') %}
 {% set priced=r.comparison|default([])|selectattr('delta','defined')|list %}
 <section class="card review-choice">
+{% set thread=s.runs.get(r.parent) if r.parent and s.runs.get(r.parent) and s.runs[r.parent].followup else r %}
+{% if thread.followup and thread.followup.to=='Supplier' %}
+<details class="pad"><summary>Supplier &middot; {{thread.followup.reply or {'dispatched':'Request sent','sending':'Sending request','failed':'Delivery unconfirmed'}.get(thread.followup.state,thread.followup.state)}}</summary>
+<p>{{thread.followup.time[:16]|replace('T',' ')}} UTC &middot; {{thread.followup.message}}</p>
+{% if thread.child %}<a href="/runs/{{thread.child}}">View replacement and checks</a>{% endif %}</details>
+{% endif %}
 <div class="invoice-head">
 <div class="row"><h1>{{e.supplier.value or 'Supplier unknown'}}</h1>
 <strong>{{amount(e.gross.value,cur) if e.gross.verified else 'Total unverified'}}</strong></div>

@@ -313,6 +313,10 @@ def review(state,r,now,advance=None):
     if r.get('link_hold'): check('Email linkage',False,r['link_hold'])
     if r.get('parent') and state['runs'][r['parent']]['status'] in ('Rejected','Superseded'):
         prior_vendor=state['runs'][r['parent']].get('vendor')
+        parent=state['runs'][r['parent']]
+        if parent.get('followup',{}).get('token'):
+            check('Requested invoice',bool(inv and inv==normalize(parent['evidence']['invoice']['value'])),
+                  'The reply must identify the requested invoice.')
         if prior_vendor and vid!=prior_vendor: check('Replacement supplier',False,'The supplier differs from the original claim.')
     for name,u in usage.items():
         a,t=D(u['available']),D(u['requested'])
