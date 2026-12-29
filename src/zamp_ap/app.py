@@ -317,13 +317,12 @@ def process(sid,rid,attempt):
         stage(1,f'{label} · {len(result[1])} goods rows',pages=count,reader=label)
         fields=reader.verify(result,raw_rows)
         if ai and len(text_pages)<count:
-            from zamp_ap import gstin_ocr, line_crops, summary_crops, tax_strip
+            from zamp_ap import recovery
             reader.recover_scan(raw,result,fields,set(range(1,count+1))-set(text_pages),deadline)
             if 1 not in text_pages:
-                gstin_ocr.recover(raw,fields,raw_rows,deadline)
-                line_crops.recover(raw,fields,raw_rows,deadline)
-                tax_strip.recover(raw,fields,raw_rows,deadline)
-                summary_crops.recover(raw,fields,ocr_rows,deadline)
+                with workspace(sid) as (state,_):
+                    preview=copy.deepcopy(state)
+                recovery.resolve(preview,find(preview,rid),raw,fields,raw_rows,ocr_rows,deadline-3)
         # Account for every page even when only some have selectable text.
         covered={f['page'] for f in fields['evidence'].values() if f['verified']}
         missing=set(range(1,count+1))-covered
@@ -344,6 +343,12 @@ def process(sid,rid,attempt):
                 pipeline.finish(r['stages'],next_index-1,perf_counter()-clock,'Checked')
                 clock=perf_counter()
             if time.monotonic()>=deadline: raise TimeoutError('Processing deadline')
+            for step in fields.get('recovery_steps',[]):
+                result=step['result']
+                if result=='rechecked':
+                    result=', '.join(step['resolved']) or 'No checks resolved'
+                r['events'].append([now(),'Evidence recovery / '+step['tool']+' / '+result])
+            if fields.get('recovery_steps'): r['manual_only']=True
             r['status']='Needs review'
             refresh(s,r,advance)
             r['stages'][5]['duration_ms']=round((perf_counter()-clock)*1000,2)

@@ -122,7 +122,7 @@ def _apply(fields, rows, xs, ys, width, height):
                         item.update(amount_kind='taxable', line_taxes=found, tax_source='Ruled cell OCR')
 
 
-def recover(raw, fields, rows, deadline):
+def recover(raw, fields, rows, deadline, *, render_scale=2.8):
     count = fields['count']
     headers = [reader.mid(box, 1) for page, text, cells in rows if page == 1
                and 'taxable' in text.lower() for word, box in cells
@@ -133,7 +133,7 @@ def recover(raw, fields, rows, deadline):
     if not tess:
         return
     try:
-        clean, _ = reader.preprocess_scan(reader.render(raw, 0, 2.8))
+        clean, _ = reader.preprocess_scan(reader.render(raw, 0, render_scale))
         img = Image.open(io.BytesIO(clean))
         grid = _grid(img, headers[0]*img.height, count)
         if not grid:
