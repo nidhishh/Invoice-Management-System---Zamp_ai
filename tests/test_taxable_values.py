@@ -33,6 +33,15 @@ class TaxableValues(unittest.TestCase):
         self.assertIn('Line 1 unit rate', review_ui.reading_issues(run))
         self.assertEqual(run['status'], 'Needs review')
 
+    def test_unconfirmed_tax_components_are_visible_without_clearance(self):
+        state, run = self.make(True)
+        run['ocr_rows'] = []
+        rules.refresh(state)
+        rows = review_ui.amount_summary(run)
+        self.assertIn(('CGST','\u20b93,600.00','Unverified'),rows)
+        self.assertIn(('SGST','\u20b93,600.00','Unverified'),rows)
+        self.assertEqual(run['status'],'Needs review')
+
     def test_independent_tax_and_amounts(self):
         for split in (True, False):
             state, run = self.make(split)

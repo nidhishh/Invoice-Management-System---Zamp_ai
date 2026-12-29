@@ -93,7 +93,7 @@
 {% for entry in lines %}{% set line=entry.line %}
 <tr><td><b>{{line.code}}</b><br><small>{{line.po}} &middot; {{line.receipt}}</small></td>
 <td>{{entry.quantities|map(attribute=1)|join(' / ')}} {{entry.unit or ''}}</td>
-<td>{% if line.delta is defined %}{{amount(line.net_rate)}}{% if line.delta %}<br><small>Agreed {{amount(line.po_rate)}}</small>{% endif %}{% else %}Unverified{% endif %}</td></tr>
+<td>{% if line.delta is defined %}{{amount(line.net_rate)}}{% if line.delta %}<br><small>Agreed {{amount(line.po_rate)}}</small>{% endif %}{% elif line.rate %}{{line.rate}}<br><small>Printed rate &middot; net unverified</small>{% else %}Rate missing{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
 {% elif r.status=='Needs review' and r.records and not r.records.orders and not r.records.receipts %}
 <div class="match-empty"><b>Three-way match pending</b><span>No linked purchase order or goods receipt</span></div>

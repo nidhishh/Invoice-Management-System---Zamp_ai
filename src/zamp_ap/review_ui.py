@@ -56,6 +56,21 @@ def amount_summary(run):
         reconciled = checks.get('GST components') and checks.get('Invoice tax')
         rows[1] = (' + '.join(parts), f'\u20b9{sum(parts.values())/100:,.2f}',
                    'Verified' if reconciled else 'Check line amounts')
+    elif rows[1][2]=='Missing':
+        from zamp_ap.rules import parse_gst
+        readings = set()
+        for row in run.get('ocr_rows', []):
+            pair = parse_gst(row.get('tax_column',row['text']))
+            if pair:
+                readings.add(pair)
+        for claim in run.get('components', []):
+            pair = parse_gst(re.sub(r'\s*\(page \d+\)\s*$', '', claim, flags=re.I))
+            if pair:
+                readings.add(pair)
+        if readings:
+            rows.pop()
+            rows.extend((name, f'\u20b9{value/100:,.2f}', 'Unverified')
+                        for name,value in sorted(readings))
     if run.get('round_review'):
         proof = run['round_review']
         decision = run.get('round_verified', {})
