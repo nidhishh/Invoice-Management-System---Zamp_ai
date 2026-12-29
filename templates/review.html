@@ -29,14 +29,22 @@
 {% if thread.child %}<a href="/runs/{{thread.child}}">View replacement and checks</a>{% endif %}</details>
 {% endif %}
 <div class="invoice-head">
-<div class="row"><h1>{{e.supplier.value or 'Supplier unknown'}}</h1>
-<strong>{{amount(e.gross.value,cur) if e.gross.verified else 'Total unverified'}}</strong></div>
-<div class="row invoice-meta"><span>{{title}}{% if e.date.verified %} &middot; {{review_ui.invoice_date(e.date.value)}}{% endif %}</span>
-<span class="invoice-status">{{'Waiting' if task.waiting else 'Check competing claims' if active and r.competition else 'Ready for approval' if r.status=='Ready' else labels.get(r.status,r.status)}}</span></div>
+<div class="row">
+<h1>{{e.supplier.value or 'Supplier unknown'}}</h1>
+<span class="invoice-status">{{'Waiting' if task.waiting else 'Check competing claims' if active and r.competition else 'Ready for approval' if r.status=='Ready' else labels.get(r.status,r.status)}}</span>
+</div>
+<div class="invoice-meta">{{title}}{% if e.date.verified %} &middot; {{review_ui.invoice_date(e.date.value)}}{% endif %}{% if e.identity and e.identity.verified %} &middot; {{e.identity.value}}{% endif %}</div>
+</div>
+<div class="invoice-totals">
+{% for label,field in [('Before tax',e.net),('Tax',e.tax),('Invoice total',e.gross)] %}
+<div><small>{{label}}</small>
+<strong>{% if field and field.verified and field.value %}{{amount(field.value,cur)}}{% elif label=='Invoice total' %}Total unverified{% else %}Unverified{% endif %}</strong></div>
+{% endfor %}
 </div>
 <div class="review-proof {{'clear' if r.status in ('Ready','Approved') and not r.competition else 'check'}}">
 {{icon('shield-check' if r.status in ('Ready','Approved') and not r.competition else 'circle-alert',23)}}
 <div>
+{% if active %}<div class="review-owner"><span>{{'Waiting' if task.waiting else 'Approval' if r.status=='Ready' else 'Review required'}}</span><span>Owner &middot; {{task.owner}}</span></div>{% endif %}
 {% if r.decision %}<h3>{{r.status}} by {{r.decision.actor}}</h3><p>{{r.decision.reason or 'No payment was sent.'}}</p>
 {% elif task.waiting %}<h3>Waiting for {{r.followup.to if r.followup else task.owner}}</h3><p>{{'Check the request or record a reply in Details.' if r.followup else 'This invoice is assigned to another reviewer.'}}</p>
 {% elif r.round_review and not r.round_verified %}<h3>Verify the round-off</h3><p>{{r.round_review.claim}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Limit &plusmn;&#8377;1</p>
@@ -64,13 +72,16 @@
 <p class="pad">Verified {{cash(r.round_verified.amount)}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Difference {{cash(r.round_review.expected-r.round_verified.amount)}} within &plusmn;&#8377;1</p>
 {% endif %}
 {% if active and not task.waiting and not link %}
-{% set lines=review_ui.comparison_lines(r) %}
-{% if lines %}<div class="scroll"><table class="match-summary"><thead><tr><th>Item / PO / Receipt</th><th>Ordered / Received / Billed</th><th>Net rate</th></tr></thead><tbody>
+{% set lines=review_ui.comparison_lines(r)|list %}
+{% if lines %}<h3 class="match-title">Three-way match</h3><div class="scroll"><table class="match-summary"><thead><tr><th>Item / PO / Receipt</th><th>Ordered / Received / Billed</th><th>Net rate</th></tr></thead><tbody>
 {% for entry in lines %}{% set line=entry.line %}
 <tr><td><b>{{line.code}}</b><br><small>{{line.po}} &middot; {{line.receipt}}</small></td>
 <td>{{entry.quantities|map(attribute=1)|join(' / ')}} {{entry.unit or ''}}</td>
 <td>{% if line.delta is defined %}{{amount(line.net_rate)}}{% if line.delta %}<br><small>Agreed {{amount(line.po_rate)}}</small>{% endif %}{% else %}Unverified{% endif %}</td></tr>
-{% endfor %}</tbody></table></div>{% endif %}{% endif %}
+{% endfor %}</tbody></table></div>
+{% elif r.status=='Needs review' and r.records and not r.records.orders and not r.records.receipts %}
+<div class="match-empty"><b>Three-way match pending</b><span>No linked purchase order or goods receipt</span></div>
+{% endif %}{% endif %}
 {% if active and not task.waiting and not r.requested and ((r.id in owned and (r.status!='Ready' or can_approve)) or (r.status=='Duplicate blocked' and actor=='AP executive')) %}
 <div class="actions choice-actions">
 {% if r.round_review and not r.round_verified %}<button disabled title="Verify the printed amount first">Accept</button>{% endif %}
