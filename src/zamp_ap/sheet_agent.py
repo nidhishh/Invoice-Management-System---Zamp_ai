@@ -342,6 +342,7 @@ def _apply_and_validate(tabs: list[dict], plan: list[dict], posted, ignored_file
         if any(type(n) is not int or not 0<=n<width for n in indices):
             raise ValueError('Column outside sheet')
         added = 0
+        start_row = len(tables[target])
         for row_num, (row, is_strike) in enumerate(zip(tab['rows'][header_idx:], tab['strike'][header_idx:]), start=header_idx + 1):
             non_empty = [c for c in row if c]
             if not non_empty:
@@ -364,7 +365,23 @@ def _apply_and_validate(tabs: list[dict], plan: list[dict], posted, ignored_file
                 out_row.append(_clean_value(field, raw_val, target))
             tables[target].append(out_row)
             added += 1
-        mapped_log.append({'file': entry['file'], 'tab': entry['tab'], 'target': target, 'rows': added, 'reason': entry.get('reason', '')})
+        # Capture real source->canonical column pairs and up to 5 cleaned preview rows for this tab.
+        header_row = tab['rows'][header_idx - 1]
+        column_pairs = [
+            {'raw': header_row[col_map[f]] or f'Col {col_map[f] + 1}', 'target': f}
+            for f in FIELDS[target] if f in col_map
+        ]
+        preview_cols = [f for f in FIELDS[target] if f in col_map][:6]
+        preview_idxs = [FIELDS[target].index(f) for f in preview_cols]
+        preview_rows = [
+            [row[i] for i in preview_idxs]
+            for row in tables[target][start_row:start_row + 5]
+        ]
+        mapped_log.append({
+            'file': entry['file'], 'tab': entry['tab'], 'target': target, 'rows': added,
+            'reason': entry.get('reason', ''), 'column_pairs': column_pairs,
+            'preview_cols': preview_cols, 'preview_rows': preview_rows,
+        })
 
     # Run the exact strict deterministic validator and advance balance checker (zero guardrails weakened).
     data = procurement.validate(tables, posted)
@@ -389,11 +406,17 @@ def ingest(files: dict[str, bytes], posted=()) -> tuple[dict, dict]:
     try:
         data = procurement.imported(files, posted)
         advances.remaining({'data': data, 'applied': []}, data)
+        # Include canonical column pairs & 5-row previews so Stage 2 Data Import bench works identically on clean templates.
         report = {
             'engine': 'Canonical Importer (exact schema)',
             'files_scanned': len(files),
-            'mapped': [{'file': ', '.join(sorted(files)), 'tab': k, 'target': k, 'rows': len(v), 'reason': 'Exact schema match'}
-                       for k, v in data.items() if v],
+            'mapped': [{
+                'file': ', '.join(sorted(files)), 'tab': k, 'target': k, 'rows': len(v),
+                'reason': 'Exact schema match',
+                'column_pairs': [{'raw': col, 'target': col} for col in FIELDS.get(k, [])],
+                'preview_cols': FIELDS.get(k, [])[:6],
+                'preview_rows': [[str(row.get(col, '')) for col in FIELDS.get(k, [])[:6]] for row in v[:5]],
+            } for k, v in data.items() if v],
             'ignored': [],
             'skipped': [],
         }

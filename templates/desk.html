@@ -5,18 +5,25 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{'Invoice review' if r else 'Accounts payable'}} · Zamp</title>
 <link rel="preload" href="/static/Inter-Latin-Variable.woff2" as="font" type="font/woff2" crossorigin>
+{# Load archival editorial & tabular-mono fonts with graceful instant fallback to self-hosted Inter/Georgia/Consolas offline. #}
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap">
 {# Version static CSS/JS URLs with file mtime so browsers always load the latest assets after edits. #}
-<link rel="stylesheet" href="{{asset('app.css')}}"><script src="{{asset('app.js')}}" defer></script><link rel="stylesheet" href="{{asset('worker.css')}}">{% if page in ('queue','review','balances') %}<link rel="stylesheet" href="{{asset('dashboard.css')}}">{% endif %}{% if page=='review' %}<link rel="stylesheet" href="{{asset('review.css')}}">{% endif %}{% if page=='balances' %}<link rel="stylesheet" href="{{asset('orders.css')}}"><script defer src="{{asset('orders.js')}}"></script>{% endif %}</head>
-<body data-page="{{page}}">
+<link rel="stylesheet" href="{{asset('app.css')}}"><script src="{{asset('app.js')}}" defer></script><link rel="stylesheet" href="{{asset('worker.css')}}">{% if page in ('queue','review','balances') %}<link rel="stylesheet" href="{{asset('dashboard.css')}}">{% endif %}{% if page=='review' %}<link rel="stylesheet" href="{{asset('review.css')}}">{% endif %}{% if page=='balances' %}<link rel="stylesheet" href="{{asset('orders.css')}}"><script defer src="{{asset('orders.js')}}"></script>{% endif %}<link rel="stylesheet" href="{{asset('optical.css')}}"></head>
+{# Auto-collapse the Obsidian Command Rail to 56px on Audit Review so the light-table gets maximum horizontal space. #}
+<body data-page="{{page}}" class="{{'rail-collapsed' if page=='review' else ''}}">
 <aside>
-<a class="brand" href="/" aria-label="Zamp home"><svg width="31" height="31" viewBox="0 0 32 32" fill="#1d4ed8"><path d="M5 4H29L24 11H0ZM12 13H24L10 28H3ZM16 21H32L27 28H10Z"/></svg><span>zamp</span></a>
+<div class="brand-bar">
+<a class="brand" href="/" aria-label="Zamp home"><svg width="26" height="26" viewBox="0 0 32 32"><path d="M5 4H29L24 11H0ZM12 13H24L10 28H3ZM16 21H32L27 28H10Z"/></svg><span>zamp</span></a>
+<button type="button" id="rail-toggle" aria-label="Toggle navigation rail" aria-pressed="{{'true' if page=='review' else 'false'}}" title="Toggle navigation rail">{{icon('panel-left',16)}}</button>
+</div>
 <div class="side-label">Accounts payable</div>
 <nav>{% for id,url,title,ic in [('queue','/','Dashboard','inbox'),('balances','/balances','Purchase orders','wallet'),('imports','/imports','Data Import','database')] %}
-<a title="{{title}}" class="{{'current' if page==id or (r and id=='queue')}}" href="{{url}}">{{icon(ic,19)}}<span>{{title}}</span></a>{% endfor %}</nav>
+<a title="{{title}}" class="{{'current' if page==id or (r and id=='queue')}}" href="{{url}}">{{icon(ic,18)}}<span>{{title}}</span></a>{% endfor %}</nav>
 <div class="profile"><b>AP</b><span>{{display_role}}<small>{{'Central workspace' if central else s.reviewer}}</small></span></div></aside>
-<div class="shell"><header><div class="flex items-center gap-3 min-w-0">{{icon('building-2',18)}}<span class="truncate workspace" title="{{s.dataset}}">{{"AP inbox · " if central}}{{s.dataset}}</span><span class="version">v{{s.version}}</span></div>
+<div class="shell"><header><div class="flex items-center gap-3 min-w-0">{{icon('building-2',17)}}<span class="truncate workspace" title="{{s.dataset}}">{{"AP inbox · " if central}}{{s.dataset}}</span><span class="version">v{{s.version}}</span></div>
 {# Single AP account: removed the Switch to manager / AP executive toggle from the top bar. #}
-<div class="flex items-center gap-4"><span class="reader">{{icon('sparkles',15)}}{{ai}}</span><button class="{{'secondary' if r else 'primary'}}" data-upload>{{icon('plus')}} Upload Invoice</button></div></header>
+<div class="flex items-center gap-3"><span class="reader">{{icon('sparkles',14)}}{{ai}}</span><button class="{{'secondary' if r else 'primary'}}" data-upload>{{icon('plus',16)}} Upload Invoice</button></div></header>
 <main id="main">{% if r %}{% include 'review.html' %}{% elif page=='queue' %}{% include 'queue.html' %}{% else %}{% include 'records.html' %}{% endif %}</main></div>
 <form id="upload" enctype="multipart/form-data" action="/uploads" method="post" hidden>{{hidden()}}<input type="file" name="files" multiple accept=".pdf,application/pdf"></form>
 <div role="status" id="notice" hidden></div>

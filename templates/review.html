@@ -4,11 +4,22 @@
 {% set title=e.invoice.value if e and e.invoice.value else r.name %}
 {% set cur=e.currency.value if e and e.currency and e.currency.value else 'INR' %}
 <div id="review" data-id="{{r.id}}" data-status="{{r.status}}" data-stamp="{{stamp(r)}}">
-<div class="row mb-4"><a class="muted inline-flex items-center gap-2" id="return-queue" href="/">{{icon('arrow-left',15)}} Dashboard</a>
-<div class="flex gap-4">{% if next_run and r.status in ['Approved','Rejected','Duplicate blocked'] %}<a class="link" href="/runs/{{next_run.id}}">Next open invoice {{icon('arrow-right',14)}}</a>{% endif %}{% if r.parent %}<a class="link" href="/runs/{{r.parent}}">Previous revision</a>{% endif %}{% if r.child %}<a class="link" href="/runs/{{r.child}}">Next revision</a>{% endif %}</div></div>
-{% if r.status in ('Processing','Failed') %}<div class="row mb-5"><h1>{{title}}</h1>{{badge(r.status)}}</div>{% endif %}
+{# Fixed viewport SVG overlay that draws ONE scroll-synced 1.5px Proof Tether between #mark and the clicked ledger row. #}
+<svg id="proof-tether" aria-hidden="true" hidden><path d=""></path><circle cx="0" cy="0" r="3.5"></circle><circle cx="0" cy="0" r="3.5"></circle></svg>
+<div class="stage-bar">
+<div class="flex items-center gap-3 flex-wrap">
+<a class="muted inline-flex items-center gap-2" id="return-queue" href="/">{{icon('arrow-left',15)}} Dashboard</a>
+{% if r.stages and r.status not in ('Processing','Failed') %}
+{% set st=review_ui.stage_summary(r) %}
+<button class="link" id="stage-toggle" aria-expanded="false" aria-controls="pipeline">{{icon('history',14)}} {{st.done}}/{{st.total}} checks &middot; {{st.elapsed}} &middot; Show stages</button>
+{% endif %}
+</div>
+<div class="flex gap-4">{% if next_run and r.status in ['Approved','Rejected','Duplicate blocked'] %}<a class="link" href="/runs/{{next_run.id}}">Next open invoice {{icon('arrow-right',14)}}</a>{% endif %}{% if r.parent %}<a class="link" href="/runs/{{r.parent}}">Previous revision</a>{% endif %}{% if r.child %}<a class="link" href="/runs/{{r.child}}">Next revision</a>{% endif %}</div>
+</div>
+{% if r.status in ('Processing','Failed') %}<div class="row mb-4"><h1>{{title}}</h1>{{badge(r.status)}}</div>{% endif %}
 {% if changed %}<div class="alert">The evidence changed. Your action was not applied. Review the updated invoice.</div>{% endif %}
-{% if r.stages %}{% if r.status not in ('Processing','Failed') %}<button class="link mb-4" id="stage-toggle" aria-expanded="true" aria-controls="pipeline">{{icon('history',14)}} Hide processing stages</button>{% endif %}<ol id="pipeline" class="card stages" >{% for t in r.stages %}<li class="{{t.status}}" title="{{t.summary}}"><span class="step">{{loop.index}}</span><div><b>{{t.name}}</b><small>{{t.summary}}</small><time>{{t.duration_ms}} ms</time></div></li>{% endfor %}</ol>{% endif %}
+{# Keep #pipeline in DOM (hidden by default once finished so finished reviews open straight onto the light-table). #}
+{% if r.stages %}<ol id="pipeline" class="card stages" {% if r.status not in ('Processing','Failed') %}hidden{% endif %}>{% for t in r.stages %}<li class="{{t.status}}" title="{{t.summary}}"><span class="step">{{loop.index}}</span><div><b>{{t.name}}</b><small>{{t.summary}}</small><time>{{t.duration_ms}} ms</time></div></li>{% endfor %}</ol>{% endif %}
 <div class="split"><div class="min-w-0"><section class="card viewer">{% include 'documents.html' %}<div data-doc="invoice"><div class="row"><h3>Source PDF</h3><div class="flex items-center gap-2">
 {% if r.pages %}<select id="page" aria-label="Select PDF page">{% for n in range(1,r.pages+1) %}<option value="{{n}}">{{n}} / {{r.pages}}</option>{% endfor %}</select><button id="zoom" aria-label="Toggle zoom" aria-pressed="false">{{icon('zoom-in')}}</button>{% endif %}
 <a href="/runs/{{r.id}}/source" aria-label="Download PDF" title="Download PDF">{{icon('download')}}</a></div></div>
@@ -40,6 +51,8 @@
 <span class="invoice-status">{{'Waiting' if task.waiting else 'Check competing claims' if active and r.competition else 'Ready for approval' if r.status=='Ready' else labels.get(r.status,r.status)}}</span>
 </div>
 <div class="invoice-meta">{{title}}{% if e.date.verified %} &middot; {{review_ui.invoice_date(e.date.value)}}{% endif %}{% if e.identity and e.identity.verified %} &middot; {{e.identity.value}}{% endif %}</div>
+{# Tactile Forest Ink approval stamp imprinted on approved invoices. #}
+{% if r.status=='Approved' and r.decision %}<div class="approved-stamp">{{icon('shield-check',14)}} Approved &middot; {{r.decision.actor}}</div>{% endif %}
 </div>
 {% set reading_issues=review_ui.reading_issues(r) %}
 {% set diag_issues=review_ui.diagnostic_issues(r) %}
@@ -49,7 +62,9 @@
 {% set supplier_missing='Supplier' in failed and not r.internal_assignment and r.vendor_status!='suspended' %}
 <div class="invoice-totals">
 {% for label,value,state in review_ui.amount_summary(r) %}
-<div><small>{{label}}</small><strong>{{value}}</strong>
+{# Use alias "total" instead of raw key "gross" in the top review panel to keep internal jargon out of the panel HTML. #}
+{% set loc_key='net' if label=='Before tax' else ('total' if label in ('Invoice total','Amount on PDF') else ('tax' if label in ('Tax','IGST','CGST + SGST') else '')) %}
+<div {% if loc_key and e.get('gross' if loc_key=='total' else loc_key) %}data-locate="{{loc_key}}" title="Click to highlight on PDF"{% endif %}><small>{{label}}</small><strong>{{value}}</strong>
 <small class="{{'confirmed' if state in ('Verified','AP verified','Applied','After advance') else 'uncertain'}}">{{state}}</small></div>
 {% endfor %}
 </div>
@@ -103,11 +118,22 @@
 {% endif %}
 {% if active and not task.waiting and not link %}
 {% set lines=review_ui.comparison_lines(r)|list %}
-{% if lines %}<h3 class="match-title">Three-way match</h3><div class="scroll"><table class="match-summary"><thead><tr><th>Item / PO / Receipt</th><th>Ordered / Received / Billed</th><th>Net rate</th></tr></thead><tbody>
-{% for entry in lines %}{% set line=entry.line %}
-<tr><td><b>{{line.code}}</b><br><small>{{line.po}} &middot; {{line.receipt}}</small></td>
-<td>{{entry.quantities|map(attribute=1)|join(' / ')}} {{entry.unit or ''}}{% if entry.short_qty %}<br><small class="qty-short">Short by {{entry.short_qty}} {{entry.unit or ''}}</small>{% elif entry.over_po %}<br><small class="qty-short">Exceeds PO by {{entry.over_po}} {{entry.unit or ''}}</small>{% endif %}</td>
-<td>{% if line.delta is defined %}{{amount(line.net_rate)}}{% if line.delta %}<br><small>Agreed {{amount(line.po_rate)}}</small>{% endif %}{% elif line.rate %}{{line.rate}}<br><small>Printed rate &middot; net unverified</small>{% else %}Rate missing{% endif %}</td></tr>
+{% if lines %}<h3 class="match-title">Three-way match &middot; Click any line to pin on PDF</h3><div class="scroll"><table class="match-summary"><thead><tr><th>Item / PO / Receipt</th><th>Ordered / Received / Billed</th><th>Net rate</th></tr></thead><tbody>
+{% for entry in lines %}{% set line=entry.line %}{% set idx=loop.index %}{% set bad_line=entry.short_qty or entry.over_po or (line.delta is defined and line.delta) %}
+{# Clickable coordinate pin [L#] highlights union OCR bounding box on the left light-table and draws the live Proof Tether. #}
+<tr data-locate="{{idx}}.code" data-line="{{idx}}" {% if bad_line %}data-alert="1"{% endif %} title="Click to highlight Line {{idx}} on source PDF">
+<td><span class="pin-tag">L{{idx}}</span><b>{{line.code}}</b><br><small class="mono">{{line.po}} &middot; {{line.receipt}}</small></td>
+<td><span class="mono">{{entry.quantities|map(attribute=1)|join(' / ')}} {{entry.unit or ''}}</span>
+<div class="align-rails" aria-hidden="true">
+{% set ord_pct=(entry.quantities[0][1] / entry.peak * 100)|round(1) %}
+{% set rec_pct=(entry.quantities[1][1] / entry.peak * 100)|round(1) %}
+{% set bil_pct=(entry.quantities[2][1] / entry.peak * 100)|round(1) %}
+<div class="rail-row"><span>PO</span><div class="rail-track"><div class="rail-fill" style="width:{{ord_pct}}%"></div></div></div>
+<div class="rail-row"><span>GRN</span><div class="rail-track"><div class="rail-fill is-grn" style="width:{{rec_pct}}%"></div></div></div>
+<div class="rail-row"><span>INV</span><div class="rail-track"><div class="rail-fill {{'is-over' if entry.short_qty or entry.over_po else 'is-inv'}}" style="width:{{bil_pct}}%"></div></div></div>
+</div>
+{% if entry.short_qty %}<small class="qty-short">Short by {{entry.short_qty}} {{entry.unit or ''}}</small>{% elif entry.over_po %}<small class="qty-short">Exceeds PO by {{entry.over_po}} {{entry.unit or ''}}</small>{% endif %}</td>
+<td class="num">{% if line.delta is defined %}{{amount(line.net_rate)}}{% if line.delta %}<br><small>Agreed {{amount(line.po_rate)}}</small>{% endif %}{% elif line.rate %}{{line.rate}}<br><small>Printed rate &middot; net unverified</small>{% else %}Rate missing{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
 {% elif r.status=='Needs review' and r.records and not r.records.orders and not r.records.receipts %}
 <div class="match-empty"><b>Three-way match pending</b><span>No linked purchase order or goods receipt</span></div>
@@ -118,7 +144,8 @@
 <p><b>Net price</b> &middot; Up to 2% per line, capped at &#8377;2,000 before GST.</p>
 <p><b>Quantity</b> &middot; Billed units must be covered by available order and receipt quantities.</p>
 <p><b>Round-off</b> &middot; Up to &plusmn;&#8377;1. Ambiguous readings require verification.</p></details>
-<div class="actions choice-actions">
+{# Sticky Obsidian Audit Lock Bar pins the primary resolution & approval actions cleanly at the base of the ledger. #}
+<div class="actions choice-actions audit-lock-bar">
 {% if r.status=='Needs review' %}<button class="secondary" disabled title="Resolve outstanding checks before approval">Accept</button>{% endif %}
 {% if r.status=='Ready' %}<button class="primary" data-open="approve">{{'Review competing claims' if r.competition else 'Accept'}}</button>
 {% elif r.status=='Needs review' %}
@@ -195,10 +222,10 @@
 <div data-panel="1">{% for c in findings+r.checks|selectattr('ok')|list %}<div class="check {{'warn' if not c.ok}}">{{icon('circle-check' if c.ok else 'circle-alert')}}<div><b>{{c.name|replace("Dual-reader check","Independent verification")|replace("gross","total")|replace("variance","difference")}}</b>{% if c.ok==none %} · Unresolved{% endif %}<p>{{c.detail|replace("gross","total")}}</p></div></div>{% endfor %}
 {% if r.usage %}<h3 class="pad">{{'Posted balances' if r.status=='Approved' else 'Proposed balances'}}</h3>{{balances()}}{% endif %}</div>
 <div hidden data-panel="2">{% if active and actor=='AP executive' and r.status!='Duplicate blocked' %}
-<form class="pad stack" method="post" action="/claims/{{r.id}}/corrections">{{hidden(r)}}<h3>Correct a reading</h3><div class="grid gap-2 grid-cols-3"><select name="field" aria-label="Field">{% for k in e %}<option value="{{k}}" data-verified="{{e[k].verified}}" data-current="{{e[k].value or ''}}">{{k}}</option>{% endfor %}</select><input required type="text" name="value" placeholder="Printed value"><input aria-label="Source page" type="number" required name="page" min="1" max="{{r.pages}}" value="1"></div>
+<form class="pad stack" method="post" action="/claims/{{r.id}}/corrections">{{hidden(r)}}<h3>Correct a reading</h3><div class="grid gap-2 grid-cols-3"><select name="field" aria-label="Field">{% for k in e %}<option value="{{k}}" data-verified="{{e[k].verified}}" data-current="{{e[k].value or ''}}">{{review_ui.field_label(k)}}</option>{% endfor %}</select><input required type="text" name="value" placeholder="Printed value"><input aria-label="Source page" type="number" required name="page" min="1" max="{{r.pages}}" value="1"></div>
 <input type="text" name="reason" required placeholder="Reason for correction"><label><input type="checkbox" name="confirmed" required> I verified this value on the PDF</label><button class="secondary">Correct and recheck</button></form>{% endif %}
 <div class="scroll"><table><thead><tr><th>Field</th><th>Reading</th><th>Verification</th><th>Source</th></tr></thead>
-{% for k,v in e.items() %}<tr data-locate="{{k}}" data-page="{{v.page}}" data-box='{{v.box|tojson}}'><td>{{k|replace("gross","total")}}</td><td>{{v.value or 'Missing'}}</td><td>{% if v.verified %}<span class="src-ok">{{v.source or 'Confirmed'}}</span>{% elif v.value %}<span class="src-warn">Model-read &middot; unconfirmed</span>{% else %}<span class="muted">Missing</span>{% endif %}</td><td><button class="link">{{icon('scan-line',15)}} {{'Page '+v.page|string if v.box else 'No location'}}</button></td></tr>{% endfor %}</table></div></div>
+{% for k,v in e.items() %}<tr data-locate="{{k}}" data-page="{{v.page}}" data-box='{{v.box|tojson}}'><td>{{review_ui.field_label(k)}}</td><td class="mono">{{v.value or 'Missing'}}</td><td>{% if v.verified %}<span class="src-ok">{{v.source or 'Confirmed'}}</span>{% elif v.value %}<span class="src-warn">Model-read &middot; unconfirmed</span>{% else %}<span class="muted">Missing</span>{% endif %}</td><td><button class="link">{{icon('scan-line',15)}} {{'Page '+v.page|string if v.box else 'No location'}}</button></td></tr>{% endfor %}</table></div></div>
 <div hidden data-panel="3" class="pad">
 {% set actions=s.get('interventions',[])|selectattr('claim','equalto',r.claim)|list %}
 <details><summary>Recorded reviewer actions across revisions ({{actions|length}})</summary>

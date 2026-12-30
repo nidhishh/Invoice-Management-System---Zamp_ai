@@ -1,66 +1,38 @@
-#review .review-choice{padding:0 18px 18px;overflow:hidden;border-top:3px solid #bc6109}
-#review[data-status="Ready"] .review-choice,#review[data-status="Approved"] .review-choice{border-top-color:#078262}
-#review .invoice-head{position:static;display:block;background:white;height:auto;padding:18px 0 14px;border:0;box-shadow:none}
+/* Audit Review structural rules (visual tokens live in optical.css). */
+#review .review-choice{overflow:visible}
+#review .invoice-head{position:static;display:block;height:auto;border:0;box-shadow:none}
 .invoice-head .row{gap:8px;flex-wrap:wrap}
-.invoice-head h1{font-size:19px;color:#102140;letter-spacing:-.025em;overflow-wrap:anywhere}
-.invoice-meta{font-size:12px;color:#52637c;margin-top:6px;overflow-wrap:anywhere}
-.invoice-status{font-size:12px;font-weight:600;border-radius:20px;padding:4px 10px;background:#fff3db;color:#924200}
-#review[data-status="Ready"] .invoice-status,#review[data-status="Approved"] .invoice-status{background:#e3f7ee;color:#006349}
-.invoice-totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(115px,100%),1fr));margin:0 -18px 16px;background:#f6f9fd;border-block:1px solid #dee6f1}
-.invoice-totals>div{padding:12px 16px;overflow-wrap:anywhere}
-.invoice-totals>div+div{border-left:1px solid #dee6f1}
-.invoice-totals small,.match-empty span{color:#51637e;font-size:12px}
-.invoice-totals strong{display:block;font-size:15px;font-variant-numeric:tabular-nums;margin-top:4px}
-.invoice-totals>div:last-child{color:#1746bc}
-#review .review-proof{padding:14px;border:1px solid #f3d292;background:#fffaed;border-radius:10px}
-#review .review-proof.clear{border-color:#b2e5d3;background:#f1fbf7}
+.invoice-head h1{overflow-wrap:anywhere}
+.invoice-meta{overflow-wrap:anywhere}
+.invoice-totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(115px,100%),1fr))}
+.invoice-totals>div{overflow-wrap:anywhere}
+.invoice-totals strong{display:block;margin:4px 0}
 #review .review-proof>.ico{display:none}
 .review-proof>div{width:100%;min-width:0}
 .review-owner,.match-empty{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
-.review-owner,.match-title{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;color:#945005;margin-bottom:9px}
-.clear .review-owner{color:#006349}
-.review-owner span+span{background:white;color:#364862;padding:3px 7px;border:1px solid #dbe3ed;border-radius:5px;text-transform:none;letter-spacing:0}
-#review .review-proof h3{font-size:16px;letter-spacing:-.02em}
-#review .review-proof p{line-height:1.5;color:#334568;margin-top:6px;font-size:13px;overflow-wrap:anywhere}
-/* Plain-English root-cause diagnostic bullets inside the review banner. */
-#review .review-proof .issue-list{margin:6px 0 0 18px;padding:0;list-style:disc;color:#334568;font-size:13px;line-height:1.5}
+.review-owner,.match-title{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.05em;margin-bottom:9px}
+.review-owner span+span{padding:3px 7px;text-transform:none;letter-spacing:0}
+#review .review-proof p{line-height:1.5;margin-top:6px;font-size:13px;overflow-wrap:anywhere}
+#review .review-proof .issue-list{margin:6px 0 0 18px;padding:0;list-style:disc;font-size:13px;line-height:1.5}
 #review .review-proof .issue-list li+li{margin-top:3px}
-.match-title,.match-empty{margin-top:16px;color:#304265}
-.match-empty{font-size:13px;padding:12px 0;border-block:1px solid #e4eaf3}
+.match-empty{font-size:13px;padding:12px 0;border-block:1px solid var(--line,#DFD9CC)}
 .match-summary{width:100%;font-size:13px;font-variant-numeric:tabular-nums}
 .match-summary :is(td,th){padding:10px 8px;white-space:normal}
 .match-summary :is(td,th):last-child{text-align:right}
-.match-summary small{color:#52637c}
-.conflict{color:#914610;font-weight:550;margin-top:10px}
-#review .choice-actions{margin:18px 0 0;gap:16px}
-.choice-actions>.primary{flex:1;justify-content:center;white-space:normal}
-.choice-actions .quiet-reject{color:#864340;padding:10px}
-.timeline{padding:17px 22px}
-.timeline h3{font-size:17px;letter-spacing:-.03em}
-.moment{display:flex;align-items:baseline;gap:12px;margin-top:12px;font-size:13px;overflow-wrap:anywhere}
-.moment:before{content:'';width:7px;height:7px;background:#436dea;border-radius:50%;flex:none}
-.moment time{font-size:12px;min-width:146px;color:#51617b}
-.timeline details{margin-top:12px}
-#review .viewer{overflow:hidden;border-radius:14px}
-
-#review .doc-switch{background:#f6f9fd;border-bottom:1px solid #dee6f1;padding:9px;gap:4px;flex-wrap:wrap}
-#review .doc-switch button{color:#495c79;border:1px solid transparent;background:transparent;border-radius:7px;padding:8px 10px}
-#review .doc-switch [aria-selected=true]{color:#143675;background:white;border-color:#cad6eb;box-shadow:0 1px 3px #20385b10}
-#review .review-details>summary{font-weight:600;cursor:pointer}
-@media(min-width:1050px){#review .split{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);gap:18px}}
-@media(max-width:750px){.moment{flex-wrap:wrap;gap:7px}.moment span{width:100%}.invoice-totals>div{padding:10px 7px}.invoice-totals strong{font-size:13px}}
-
-.invoice-totals small.confirmed{color:#067056}
-.invoice-totals small.uncertain{color:#995000}
-.invoice-totals strong{margin-bottom:4px}
-.tolerance-info{margin-top:14px;font-size:13px;color:#374861}
-.tolerance-info summary{cursor:pointer;font-weight:600;color:#2448ac}
-.tolerance-info p{margin:7px 0}
+.conflict{color:var(--vermilion,#A62A1D);font-weight:600;margin-top:10px}
 .choice-actions{flex-wrap:wrap}
-.choice-actions button:disabled{background:#eef1f6;color:#64748b;cursor:not-allowed}
-/* Highlight short-received / over-PO line quantities, auto-retry status, and honest field verification provenance. */
-.match-summary .qty-short{color:#b42318;font-weight:600}
-.retry-note{margin-top:10px;font-size:13px;color:#924200;font-weight:500}
-.src-ok{color:#067056;font-weight:600;font-size:12px}
-.src-warn{color:#995000;font-weight:600;font-size:12px}
+.choice-actions>.primary{flex:1;justify-content:center;white-space:normal}
+.choice-actions button:disabled{cursor:not-allowed}
+.moment{display:flex;align-items:baseline;gap:12px;margin-top:12px;font-size:13px;overflow-wrap:anywhere}
+.moment:before{content:'';width:6px;height:6px;border-radius:50%;flex:none}
+.moment time{min-width:146px}
+.timeline details{margin-top:12px}
+#review .viewer{overflow:hidden}
+#review .doc-switch{flex-wrap:wrap}
+#review .review-details>summary{font-weight:600;cursor:pointer}
+@media(min-width:1050px){#review .split{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);gap:20px}}
+@media(max-width:750px){.moment{flex-wrap:wrap;gap:7px}.moment span{width:100%}.invoice-totals>div{padding:10px 8px}.invoice-totals strong{font-size:14px}}
+.tolerance-info{margin-top:14px;font-size:13px}
+.tolerance-info p{margin:7px 0}
+.retry-note{margin-top:10px;font-size:13px;color:var(--brass,#7D4D05);font-weight:500}
 #evidence{scroll-margin-top:90px}

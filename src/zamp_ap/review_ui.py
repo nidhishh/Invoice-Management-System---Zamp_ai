@@ -13,6 +13,49 @@ def invoice_date(value):
     return datetime.fromisoformat(iso).strftime('%d %b %Y') if iso else value
 
 
+# Human-readable labels for internal evidence keys shown inside the correction dropdown.
+_FIELD_LABELS = {
+    'invoice': 'Invoice Number',
+    'date': 'Invoice Date',
+    'supplier': 'Supplier Legal Name',
+    'identity': 'Supplier GSTIN / ID',
+    'buyer': 'Buyer GSTIN / ID',
+    'currency': 'Currency',
+    'net': 'Taxable Subtotal (Before Tax)',
+    'tax': 'Total GST / Tax',
+    'gross': 'Invoice Grand Total',
+    'code': 'Item / HSN Code',
+    'description': 'Description',
+    'qty': 'Quantity',
+    'unit': 'Unit of Measure',
+    'rate': 'Unit Rate',
+    'percent': 'GST Rate (%)',
+    'basis': 'Tax Basis (excl / incl)',
+    'po': 'Purchase Order #',
+    'receipt': 'Goods Receipt / GRN #',
+}
+
+
+def field_label(key):
+    """Turn raw extraction keys like '1.basis' or 'identity' into clear reviewer labels."""
+    line, sep, field = str(key).rpartition('.')
+    if sep and line.isdigit():
+        name = _FIELD_LABELS.get(field, field.replace('_', ' ').title())
+        return f'Line {line} \u00b7 {name}'
+    return _FIELD_LABELS.get(key, str(key).replace('_', ' ').title())
+
+
+def stage_summary(run):
+    """Build a compact 1-line processing summary so finished runs hide verbose stage timings cleanly."""
+    stages = run.get('stages') or []
+    total = len(stages)
+    done = sum(1 for st in stages if st.get('status') in ('passed', 'flagged'))
+    flagged = sum(1 for st in stages if st.get('status') == 'flagged')
+    ms = sum(float(st.get('duration_ms') or 0) for st in stages)
+    elapsed = f'{ms / 1000:.2f}s' if ms >= 1000 else f'{ms:.0f} ms'
+    return dict(done=done, total=total, flagged=flagged, elapsed=elapsed)
+
+
 def amount_summary(run):
     """Surface candidate amounts without changing verification or allocation."""
     fields = run['evidence']

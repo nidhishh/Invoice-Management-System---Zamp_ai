@@ -1,23 +1,18 @@
+/* Purchase Orders structural layout (visual tokens live in optical.css). */
 body[data-page=balances] .dashboard-head{margin-bottom:22px}
-.order-tools{margin:22px 0 14px}
-.order-tools .pill[aria-pressed=true]{background:#204cdb;color:white}
-.order-table th{background:#edf1f8}
-.order-table th,.order-table td{padding:12px 13px}
+.order-tools{margin:20px 0 14px}
+.order-table th,.order-table td{padding:12px 13px;vertical-align:top}
 .order-table td:first-child{white-space:normal;max-width:230px;overflow-wrap:anywhere}
 .order-table td:first-child .link,.order-table small{display:block;margin-top:5px}
-.order-table td.num{vertical-align:top;font-weight:600}
-.order-table small{font-size:12px;font-weight:450;color:#53617a}
+.order-table td.num{font-weight:600}
+.order-table small{font-size:12px;font-weight:450;color:var(--muted,#6E685D)}
 .order-table td:last-child div+div{margin-top:7px}
-.order-table .link{text-decoration:underline;text-underline-offset:3px;text-decoration-color:#bdcaed}
+.order-table td:last-child a{display:inline-block}
+.order-table [hidden]{display:none}
 .order-note{font-size:13px;margin-top:12px}
 .order-dialog{padding:24px;width:min(500px,95vw);overflow-wrap:anywhere}
 .order-dialog h3{margin:20px 0 10px;font-size:16px}
 .order-dialog .row{gap:12px;margin-block:8px;flex-wrap:wrap}
-.order-dialog>.row:first-child{background:#204cdb;padding:18px 24px;margin:-24px -24px 20px;border-bottom:2px dashed #adc0ff}
-.order-dialog h2,.order-dialog [data-close]{color:white}
-.order-dialog small{color:#4e5d77}
+.order-dialog>.row:first-child{padding:18px 24px;margin:-24px -24px 20px}
+.order-dialog small{color:var(--muted,#6E685D)}
 @media(max-width:1200px){.order-table th,.order-table td{padding:12px 8px;font-size:12px}}
-
-.order-table td{vertical-align:top}
-.order-table td:last-child a{display:inline-block}
-.order-table [hidden]{display:none}

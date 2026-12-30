@@ -119,7 +119,80 @@ function applyFilters() {
   all('[data-filter]').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.filter===filter)));
 }
 
+// Persist manual Obsidian Command Rail collapse preference on non-review pages.
+const railToggle = $('#rail-toggle');
+if (railToggle) {
+  const isReview = document.body.dataset.page === 'review';
+  if (!isReview) {
+    try {
+      if (localStorage.getItem('opticalRailCollapsed') === '1') {
+        document.body.classList.add('rail-collapsed');
+        railToggle.setAttribute('aria-pressed', 'true');
+      }
+    } catch { /* Storage is optional. */ }
+  }
+  railToggle.addEventListener('click', () => {
+    const collapsed = document.body.classList.toggle('rail-collapsed');
+    railToggle.setAttribute('aria-pressed', String(collapsed));
+    if (!isReview) {
+      try { localStorage.setItem('opticalRailCollapsed', collapsed ? '1' : '0'); } catch {}
+    }
+    scheduleTether();
+  });
+}
+
+// Live Cross-Gutter SVG Proof Tether connecting the left #mark reticle to the clicked ledger row.
+let activeProofTarget = null;
+let tetherRaf = 0;
+
+function clearProofTether() {
+  activeProofTarget = null;
+  const svg = $('#proof-tether');
+  if (svg) svg.hidden = true;
+}
+
+function drawProofTether() {
+  tetherRaf = 0;
+  const svg = $('#proof-tether');
+  const mark = $('#mark');
+  const frame = $('#review .frame');
+  if (!svg || !mark || !frame || mark.hidden || !activeProofTarget || !document.contains(activeProofTarget) || window.innerWidth < 1050) {
+    if (svg) svg.hidden = true;
+    return;
+  }
+  const fRect = frame.getBoundingClientRect();
+  const mRect = mark.getBoundingClientRect();
+  const tRect = activeProofTarget.getBoundingClientRect();
+  // Hide tether cleanly if either anchor has scrolled outside the visible viewport or PDF frame.
+  if (mRect.bottom < fRect.top || mRect.top > fRect.bottom || tRect.bottom < 0 || tRect.top > window.innerHeight || !tRect.width) {
+    svg.hidden = true;
+    return;
+  }
+  const x1 = Math.min(mRect.right, fRect.right);
+  const y1 = Math.max(fRect.top + 8, Math.min(fRect.bottom - 8, (mRect.top + mRect.bottom) / 2));
+  const x2 = tRect.left;
+  const y2 = (tRect.top + tRect.bottom) / 2;
+  if (x2 <= x1 + 6) { svg.hidden = true; return; }
+  const cx = (x1 + x2) / 2;
+  const path = $('path', svg);
+  const dots = all('circle', svg);
+  path.setAttribute('d', `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${cx.toFixed(1)} ${y1.toFixed(1)}, ${cx.toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`);
+  dots[0].setAttribute('cx', x1.toFixed(1)); dots[0].setAttribute('cy', y1.toFixed(1));
+  dots[1].setAttribute('cx', x2.toFixed(1)); dots[1].setAttribute('cy', y2.toFixed(1));
+  svg.classList.toggle('is-alert', mark.classList.contains('is-alert'));
+  svg.hidden = false;
+}
+
+function scheduleTether() {
+  if (!activeProofTarget || tetherRaf) return;
+  tetherRaf = requestAnimationFrame(drawProofTether);
+}
+window.addEventListener('scroll', scheduleTether, {passive: true});
+window.addEventListener('resize', scheduleTether, {passive: true});
+document.addEventListener('scroll', e => { if (e.target.classList?.contains('frame')) scheduleTether(); }, true);
+
 function openDoc(type,target) {
+  if (type !== 'invoice') clearProofTether();
   all('[data-doc]').forEach(el=>el.hidden=el.dataset.doc!==type);
   all('.doc-switch button').forEach(el=>el.setAttribute('aria-selected',String(el.dataset.switch===type)));
   const hit=all('[data-record]').find(el=>el.dataset.record===target && !el.closest('[hidden]'));
@@ -129,7 +202,8 @@ function openDoc(type,target) {
 function focusField(row) {
   openDoc('invoice');
   const fields = all('[data-locate][data-box]');
-  const key = row.dataset.locate;
+  // Resolve user-facing alias "total" to the canonical "gross" bounding box key.
+  const key = row.dataset.locate === 'total' ? 'gross' : row.dataset.locate;
   const source = fields.find(f => f.dataset.locate===key);
   if (!source) return;
   const select = $('select[name=field]');
@@ -140,18 +214,24 @@ function focusField(row) {
     .map(f=>JSON.parse(f.dataset.box)).filter(Boolean);
   all('.selected').forEach(f=>f.classList.remove('selected'));
   row.classList.add('selected');
-  if (page) {
+  if (page && $('#page')) {
     $('#page').value = String(page);
     const input = $('input[name=page]');
     if (input) input.value = page;
     showPage(page);
   }
   const mark = $('#mark');
-  if (!boxes.length) {mark.hidden=true; return notify('No reliable location. Check the source page manually.');}
+  if (!boxes.length) {mark.hidden=true; clearProofTether(); return notify('No reliable location. Check the source page manually.');}
   const [x,y,a,b] = [0,1,2,3].map(i => (i<2 ? Math.min : Math.max)(...boxes.map(t=>t[i])));
   Object.assign(mark.style,{left:x*100+'%',top:y*100+'%',width:(a-x)*100+'%',height:(b-y)*100+'%'});
+  mark.classList.toggle('is-alert', row.dataset.alert === '1');
   mark.hidden=false;
-  const center = () => mark.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'});
+  activeProofTarget = row;
+  const center = () => {
+    mark.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'});
+    scheduleTether();
+    setTimeout(scheduleTether, 220);
+  };
   if ($('#pdf').complete) center(); else $('#pdf').onload=center;
 }
 function focusOcrRow(row) {
@@ -167,17 +247,24 @@ function focusOcrRow(row) {
   }
   const mark = $('#mark');
   if (!mark) return;
-  if (!box) {mark.hidden=true; return notify('No reliable location. Check the source page manually.');}
+  if (!box) {mark.hidden=true; clearProofTether(); return notify('No reliable location. Check the source page manually.');}
   const [x,y,a,b] = box;
   Object.assign(mark.style,{left:x*100+'%',top:y*100+'%',width:(a-x)*100+'%',height:(b-y)*100+'%'});
+  mark.classList.remove('is-alert');
   mark.hidden=false;
-  const center = () => mark.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'});
+  activeProofTarget = row;
+  const center = () => {
+    mark.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'});
+    scheduleTether();
+    setTimeout(scheduleTether, 220);
+  };
   if ($('#pdf').complete) center(); else $('#pdf').onload=center;
 }
 function showPage(n) {
   const src='/runs/'+$('#review').dataset.id+'/source?page='+n;
   if ($('#pdf').getAttribute('src')!==src) $('#pdf').src=src;
   $('#mark').hidden=true;
+  clearProofTether();
 }
 document.addEventListener('change', e=>{
   if (e.target.id==='page') showPage(e.target.value);
@@ -195,18 +282,34 @@ document.addEventListener('change', e=>{
   }
 });
 document.addEventListener('click',e=>{
-  const b=e.target.closest('button,a,tr');
+  const b=e.target.closest('button,a,tr,div[data-locate]');
   if (!b) return;
   if (b.matches('.request-toggle')) {
     b.setAttribute('aria-expanded',String(b.getAttribute('aria-expanded')!=='true'));
     return;
   }
   const d=b.dataset;
+  // Data Import Stage 1 mode toggle (Excel / CSV Files vs Entire Messy Folder).
+  if (d.importMode) {
+    all('[data-import-mode]').forEach(t=>t.setAttribute('aria-selected',String(t===b)));
+    all('[data-import-panel]').forEach(p=>p.hidden=p.dataset.importPanel!==d.importMode);
+    return;
+  }
+  // Data Import Stage 2 Obsidian rail tab switcher (Mapped tabs / Quarantined / Ignored).
+  if (d.reportTab) {
+    all('[data-report-tab]').forEach(t=>t.setAttribute('aria-selected',String(t===b)));
+    all('[data-report-panel]').forEach(p=>p.hidden=p.dataset.reportPanel!==d.reportTab);
+    return;
+  }
   if (b.id==='stage-toggle') {
     const stages=$('#pipeline');
     stages.hidden=!stages.hidden;
     b.setAttribute('aria-expanded',String(!stages.hidden));
-    b.lastChild.textContent=stages.hidden?' Show processing stages':' Hide processing stages';
+    const txt = b.lastChild.textContent || '';
+    b.lastChild.textContent = stages.hidden
+      ? txt.replace(/Hide( processing)? stages/, 'Show stages')
+      : txt.replace(/Show( processing)? stages/, 'Hide stages');
+    scheduleTether();
   }
   if (d.switch) return openDoc(d.switch,d.target);
   if (b.matches('[data-upload]')) fileInput.click();
@@ -248,6 +351,7 @@ document.addEventListener('click',e=>{
     const zoomed=$('.sheet').classList.toggle('zoomed');
     b.setAttribute('aria-pressed',String(zoomed));
     $('use',b).setAttribute('href','/static/icons.svg#zoom-'+(zoomed?'out':'in'));
+    scheduleTether();
   }
   if (d.open) $('#'+d.open).showModal();
   if (b.matches('[data-close]')) b.closest('dialog').close();
@@ -336,6 +440,9 @@ async function monitorQueue(){
       $('.scroll',current).replaceWith($('.scroll',newHistory));
       $('#empty').replaceWith($('#empty',newHistory));
       $('.metrics').replaceWith($('.metrics',root));
+      // Keep the Broadsheet Exposure Bar synced when background runs finish.
+      if ($('.exposure-bar-wrap') && $('.exposure-bar-wrap',root))
+        $('.exposure-bar-wrap').replaceWith($('.exposure-bar-wrap',root));
       $('header').replaceWith($('header',root));
       $('#main > .alert')?.remove();
       if ($('#main > .alert',root)) $('#main').prepend($('#main > .alert',root));
@@ -371,8 +478,24 @@ function showRecordedApproval() {
   badge.animate([{transform:'translate(40vw,55vh)'}, {
     transform:'translate('+x+'px,'+y+'px) scale(.72)',opacity:0
   }],{duration:720,easing:'ease-out'}).onfinish=()=>badge.remove();
-  target.animate([{background:'#c4d8ff'}, {background:'#fff'}],{duration:850,delay:420});
+  target.animate([{background:'#D8F1E5'}, {background:'#FCFBF7'}],{duration:850,delay:420});
 }
+
+// Drag-and-drop file staging onto Data Import Stage 1 Obsidian drop panels.
+all('.import-form-card[data-import-panel="files"]').forEach(card => {
+  const input = $('input[type="file"]', card);
+  if (!input) return;
+  card.addEventListener('dragover', e => { e.preventDefault(); card.classList.add('drag'); });
+  card.addEventListener('dragleave', () => card.classList.remove('drag'));
+  card.addEventListener('drop', e => {
+    e.preventDefault();
+    card.classList.remove('drag');
+    if (e.dataTransfer?.files?.length) {
+      input.files = e.dataTransfer.files;
+      notify(e.dataTransfer.files.length + ' file(s) staged for validation.');
+    }
+  });
+});
 
 const connectionAlert = $('#connection-alert');
 if (document.body.dataset.page === 'queue') {

@@ -9,8 +9,8 @@
 {% set first=order_lines[0] %}
 {% set p=first.order %}
 {% if first.check or first.left %}
+{# Obsidian + Warm Brass Priority Slip harmonized with Dashboard. #}
 <section class="priority-slip">
-<img src="/static/slip.svg" alt="">
 <div class="why"><small>{{p.po_id}} &middot; LINE {{p.line_id}} &middot; {{p.item_code}}</small>
 <h3>{{first.vendor}}</h3>
 <b>{% if first.issue %}{{first.issue.ref}} &middot; {{work[first.issue.rid].summary}}{% elif first.check %}More arrived than ordered{% elif first.received %}Part of the order has arrived{% else %}No receipt recorded{% endif %}</b>

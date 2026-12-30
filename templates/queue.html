@@ -1,14 +1,18 @@
 <div hidden id="queue-version" {% if s.demo_history %}data-demo-history {% endif %}data-version="{{queue_version}}"></div>
 {% if s.sync_error or s.mail_error %}<div class="alert row" id="connection-alert"><span>{{s.sync_error}} {{s.mail_error}} <a href="/imports" class="link">Check connections</a></span><button type="button" aria-label="Dismiss connection warning">{{icon('x',18)}}</button></div>{% endif %}
-<div class="row dashboard-head flex-wrap gap-3"><div><h1>Dashboard</h1><p>{{'Individual approval' if central or policy.strict else 'Tier 0 active up to ' ~ amount(policy.limit)}} &middot; {{display_role}} workspace</p></div>
-<div class="actions">{% if not central %}
+<div class="row dashboard-head flex-wrap gap-3">
+<div><h1>Dashboard</h1><p>{{'Individual approval' if central or policy.strict else 'Tier 0 active up to ' ~ amount(policy.limit)}} &middot; {{display_role}} workspace</p></div>
+<div class="actions">
+{# Surface live Cash Protected (overcharge excess + blocked duplicates) directly in the broadsheet header. #}
+{% if board.cash_protected %}<span class="cash-protected-pill" title="Blocked overcharges and duplicate invoice claims">{{icon('shield-check',15)}} Cash protected <strong>{{board.cash_protected}}</strong></span>{% endif %}
+{% if not central %}
 <form method="post" action="/reset" onsubmit="return confirm('Start a fresh demo workspace? This session will leave the current demo.')">{{hidden()}}<button class="link">Reset Demo</button></form>
 <button class="secondary" data-open="demo">Try demo</button>
 {% if not runs %}<form method="post" action="/morning">{{hidden()}}<button class="primary">{{icon('play',14)}} Morning AP Inbox &middot; 6 PDFs</button></form>{% endif %}
 {% else %}<a class="link" href="/imports">{{s.gmail.email if s.gmail else 'Connect Gmail'}}</a>{% endif %}
 <button class="secondary" data-open="settings">Settings</button></div></div>
 {% if s.demo_history and not central %}
-<section class="card pad row flex-wrap gap-3">
+<section class="sample-banner row flex-wrap gap-3">
 <div><b>Sample workspace</b><p>Five example runs with simulated decisions. Download these bills and upload the original first.</p></div>
 <div class="actions flex-wrap"><a class="link" href="/static/demo.mp4" target="_blank" rel="noopener">Watch demo</a>
 <a class="link" href="/samples/INV-81.pdf" download>Original PDF</a>
@@ -25,13 +29,37 @@
 <form class="stack" method="post" action="/policy">{{hidden()}}
 <label>Tier 0 maximum <input type="number" required min="0" name="limit" value="{{policy.limit}}"></label>
 <button class="primary">Save threshold</button></form>{% endif %}</div></dialog>
-<div class="metrics impact card">
+
+{# Broadsheet Cash-at-Risk Exposure Folio: proportional exposure bar + filterable archival KPI ledger. #}
+<section class="exposure-folio" aria-label="Cash at risk overview">
+<div class="exposure-bar-wrap">
+<div class="exposure-bar-head">
+<span>Queue exposure by verification state{% if board.exposure.has_value %} &middot; <strong class="mono">{{board.exposure.total}}</strong> tracked{% endif %}</span>
+<div class="exposure-legend">
+<span class="exp-dot stuck"><i></i>Stuck</span>
+<span class="exp-dot ready"><i></i>To approve</span>
+<span class="exp-dot wait"><i></i>Waiting</span>
+<span class="exp-dot done"><i></i>Approved</span>
+</div>
+</div>
+<div class="exposure-track" role="img" aria-label="Proportional invoice exposure across stuck, ready, waiting, and approved buckets">
+{% if board.exposure.has_value %}
+{% if board.exposure.stuck_pct %}<span class="exp-seg stuck" style="width:{{board.exposure.stuck_pct}}%"></span>{% endif %}
+{% if board.exposure.ready_pct %}<span class="exp-seg ready" style="width:{{board.exposure.ready_pct}}%"></span>{% endif %}
+{% if board.exposure.waiting_pct %}<span class="exp-seg wait" style="width:{{board.exposure.waiting_pct}}%"></span>{% endif %}
+{% if board.exposure.approved_pct %}<span class="exp-seg done" style="width:{{board.exposure.approved_pct}}%"></span>{% endif %}
+{% endif %}
+</div>
+</div>
+<div class="metrics impact">
 {% for metric in board.metrics %}
 <button data-filter="{{metric.key}}" title="Invoice totals including GST, before advances">
 <span>{{metric.label}}</span><strong>{{metric.total}}</strong>
 <small>{{metric.count}} invoice{{'' if metric.count==1 else 's'}}{% if metric.unknown %} &middot; {{metric.unknown}} excluded from INR total{% endif %}</small></button>
 {% endfor %}</div>
+</section>
 {% if not policy.strict %}<small>Automatically approved or duplicate blocked · {{impact.rate}}% of processed claims</small>{% endif %}
+
 <section class="card history mt-5" id="history">
 <div class="row pad flex-wrap gap-3"><h2><span id="list-title">My inbox</span> <span class="count" id="count">{{runs|length}}</span></h2>
 <label class="search">{{icon('search')}}<input type="search" id="query" placeholder="Search invoice or supplier" aria-label="Search invoices"></label></div>
@@ -40,8 +68,7 @@
 <div class="scroll">
 {% if board.first %}
 {% set first=board.first %}{% set job=work[first.id] %}{% set fields=first.get('evidence') or {} %}
-<div class="priority-slip" data-first="{{first.id}}">
-<img src="/static/slip.svg" alt="">
+<div class="priority-slip {{'is-ready' if job.bucket=='Ready' else ''}}" data-first="{{first.id}}">
 <div class="why"><small>DO THIS FIRST</small>
 <h3>{{fields.get('supplier',{}).get('value') or 'Check supplier'}} <span>{{fields.get('invoice',{}).get('value') or first.name}}</span></h3>
 <b>{{job.summary if first.status!='Failed' else 'Reading failed'}}</b>
@@ -56,7 +83,7 @@
 <tbody>{% for a in runs %}{% set e=a.get('evidence',{}) %}{% set w=work[a.id] %}
 <tr class="run" data-id="{{a.id}}" data-post="{{a.decision.key if a.status=='Approved' and a.decision else ''}}" data-status="{{a.status}}" data-bucket="{{w.bucket}}" data-mine="{{1 if w.mine else 0}}" data-waiting="{{'yes' if w.waiting else 'no'}}" data-url="/runs/{{a.id}}" {% if not w.mine and a.status!='Processing' %}hidden{% endif %}>
 <td><a class="link" href="/runs/{{a.id}}">{{e.get('supplier',{}).get('value') or (a.get('mail') or {}).get('sender') or 'Unknown supplier'}}</a><small>{{e.invoice.value if e and e.invoice.value else a.name}}</small></td>
-<td>{{w.summary}}</td>
+<td>{{w.summary}}{% if w.excess and a.status=='Needs review' %}<br><span class="variance-chip">+{{cash(w.excess)}} over PO</span>{% endif %}</td>
 <td>{{w.owner}}</td>
 <td class="num">{{amount(e.gross.value,e.currency.value) if e and e.gross.verified else 'Unknown'}}</td>
 <td>{{w.age}}</td>
@@ -79,7 +106,7 @@
 </tr>{% endfor %}</tbody></table></div>
 <div class="empty" id="empty" {% if runs %}hidden{% endif %}><span class="tile">{{icon('inbox',22)}}</span><h3>Inbox clear</h3><p>Upload PDFs or run the morning inbox.</p></div></section>
 <a class="link mt-4" href="/balances" title="{% for k,v in po.items() %}{{k[0]}} {{cash(v[1])}} {% endfor %}{% for h in s.data.Receipts %}{{h.receipt_id}} · {{rec[(h.receipt_id,h.receipt_line_id)]}} {{h.unit}} {% endfor %}">Open PO balance {{cash(balance)}}</a>
-<button class="drop" data-upload id="drop"><span class="cloud">{{icon('cloud-upload',23)}}</span><span><b>Drop invoice PDFs here</b> or <em>browse files</em><small>Up to 6 PDFs, 8 MB each, 12 MB combined</small></span></button>
+<button class="drop" data-upload id="drop"><span class="cloud">{{icon('cloud-upload',22)}}</span><span><b>Drop invoice PDFs here</b> or <em>browse files</em><small>Up to 6 PDFs, 8 MB each, 12 MB combined</small></span></button>
 {% if not central %}<dialog id="demo" style="width:min(1000px,94vw)"><div class="pad"><div class="row"><h2>Demo workspace</h2><button data-close aria-label="Close">{{icon('x')}}</button></div><div class="row mt-6 mb-3"><h2>Sample invoices</h2><span class="muted text-xs">Synthetic data · Uses current balances</span></div>
 <div class="examples">{% for ref,title in [('42','Consolidated bill'),('43','Competing claim'),('44','Price variance'),('45-unfamiliar','Delivery ref only'),('46-scan','Scanned invoice')] %}
 <article class="card"><div class="flex gap-2 items-center">{{icon('file-text',16)}}<b>INV-{{ref[:2]}}</b></div><p>{{title}}</p><button data-demo="INV-{{ref}}.pdf">{{icon('play',13)}} Run Live</button></article>{% endfor %}</div>

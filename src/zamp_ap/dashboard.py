@@ -16,13 +16,40 @@ def rupees(paise):
 
 def summary(runs, work):
     metrics = []
+    # Track raw rupee paise per bucket so the Broadsheet Exposure Bar reflects real workspace volume.
+    bucket_paise = {}
     for key, label in [('Ready', 'To approve'), ('Exceptions', 'Stuck'),
                        ('Waiting', 'Waiting'), ('Ready for ERP', 'Approved')]:
         members = [r for r in runs if work[r['id']]['bucket'] == key]
         values = [gross(r) for r in members if known(r)]
+        total_paise = sum(values)
+        bucket_paise[key] = total_paise
         metrics.append(dict(key=key, label=label, count=len(members),
                             unknown=len(members)-len(values),
-                            total=rupees(sum(values)) if values or not members else 'Unknown'))
+                            total=rupees(total_paise) if values or not members else 'Unknown'))
+
+    # Compute live Cash Protected = blocked overcharge excess + duplicate-blocked invoice totals.
+    protected_paise = 0
+    for r in runs:
+        task = work[r['id']]
+        if r.get('status') == 'Duplicate blocked' and known(r):
+            protected_paise += gross(r)
+        elif task.get('excess'):
+            protected_paise += int(task['excess'])
+
+    # Compute proportional horizontal exposure segments across the 4 queue buckets (zero fake ratios).
+    grand_paise = sum(bucket_paise.values())
+    if grand_paise > 0:
+        exposure = dict(
+            has_value=True,
+            stuck_pct=round(bucket_paise['Exceptions'] * 100 / grand_paise, 1),
+            ready_pct=round(bucket_paise['Ready'] * 100 / grand_paise, 1),
+            waiting_pct=round(bucket_paise['Waiting'] * 100 / grand_paise, 1),
+            approved_pct=round(bucket_paise['Ready for ERP'] * 100 / grand_paise, 1),
+            total=rupees(grand_paise),
+        )
+    else:
+        exposure = dict(has_value=False, stuck_pct=0, ready_pct=0, waiting_pct=0, approved_pct=0, total=rupees(0))
 
     def priority(r):
         task = work[r['id']]
@@ -45,7 +72,9 @@ def summary(runs, work):
                          f"before GST on {line['po']}.")
         if first.get('competition'):
             proof += ' Compare the other claims before deciding.'
-    return dict(metrics=metrics, first=first, proof=proof)
+    return dict(metrics=metrics, first=first, proof=proof,
+                cash_protected=rupees(protected_paise) if protected_paise else None,
+                cash_protected_paise=protected_paise, exposure=exposure)
 
 
 def known(run):
