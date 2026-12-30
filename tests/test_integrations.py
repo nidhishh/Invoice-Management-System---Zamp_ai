@@ -223,7 +223,8 @@ class Integration(unittest.TestCase):
             parts=payload['contents'][0]['parts']
             self.assertEqual(len(parts),2)
             self.assertNotIn('PO-A',parts[0]['text'])
-            self.assertEqual(parts[1]['inline_data']['mime_type'],'image/png')
+            # Gemini vision receives compact JPEG page renders for faster extraction.
+            self.assertEqual(parts[1]['inline_data']['mime_type'],'image/jpeg')
             self.assertEqual(payload['generationConfig']['responseMimeType'],'application/json')
 
     def test_oauth_and_notification_auth(self):
@@ -385,9 +386,47 @@ class Integration(unittest.TestCase):
         with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=self.model_response(data.read_bytes())):
             review=self.flow.upload('46-scan')
             r=self.run_data(review)
-            self.assertEqual(r['ocr_source'],'Tesseract OCR')
+            self.assertEqual(r['ocr_source'],'Math + ERP verification')
             self.assertEqual(r['status'],'Ready',r['checks'])
-            self.assertTrue(all(v['verified'] and v['box'] for v in r['evidence'].values()))
+            # All 5 non-cheatable scan anchors must be independently OCR-confirmed.
+            for anchor in ('invoice','date','supplier','net','gross'):
+                self.assertTrue(r['evidence'][anchor]['verified'],anchor)
+                self.assertEqual(r['evidence'][anchor]['source'],'OCR + Gemini')
+
+    def test_blank_white_scan_cannot_reach_ready(self):
+        """A blank white scanned PDF must never become Ready even if the model returns exact PO values."""
+        if not reader.find_tesseract(): self.skipTest('Tesseract required')
+        from PIL import Image
+        ref_pdf=self.path.with_suffix('.pdf')
+        invoice(ref_pdf,'INV-46',[('PO-B','R-B',8)])
+        blank_buf=io.BytesIO()
+        Image.new('RGB',(1200,1600),'white').save(blank_buf,format='PDF')
+        with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=self.model_response(ref_pdf.read_bytes())):
+            review=self.flow.c.post('/uploads',data=self.flow.form(),files={'files':('blank.pdf',blank_buf.getvalue())})
+            r=self.run_data(review)
+            self.assertEqual(r['status'],'Needs review')
+            for anchor in ('invoice','date','supplier','net','gross'):
+                self.assertFalse(r['evidence'][anchor]['verified'],anchor)
+            self.assertIn('Model-read',review.text)
+
+    def test_wrong_invoice_number_and_tampered_total_on_scan_blocked(self):
+        """A hallucinated invoice number (INV-99-WRONG) or altered total on a scan must never reach Ready."""
+        if not reader.find_tesseract(): self.skipTest('Tesseract required')
+        import httpx, json
+        ref_pdf=self.path.with_suffix('.pdf')
+        invoice(ref_pdf,'INV-46',[('PO-B','R-B',8)])
+        base=self.model_response(ref_pdf.read_bytes()).json()
+        for field,bad_val in [('invoice','INV-99-WRONG'),('gross','9441.00')]:
+            payload=json.loads(base['candidates'][0]['content']['parts'][0]['text'])
+            for rec in payload['values']:
+                if rec['field']==field: rec['value']=bad_val
+            mock_resp=httpx.Response(200,request=httpx.Request('POST','https://example.test'),
+                json={'candidates':[{'content':{'parts':[{'text':json.dumps(payload)}]}}]})
+            with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=mock_resp):
+                review=self.flow.upload('46-scan')
+                r=self.run_data(review)
+                self.assertEqual(r['status'],'Needs review',f'{field}={bad_val} should be blocked')
+                self.assertFalse(r['evidence'][field]['verified'])
 
     def test_inbox_to_posting(self):
         import httpx

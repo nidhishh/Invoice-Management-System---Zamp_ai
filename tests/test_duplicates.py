@@ -16,9 +16,9 @@ class DuplicateClaims(unittest.TestCase):
         session.start()
         self.addCleanup(session.stop)
 
-    def upload(self, ref, receipt='R-A'):
+    def upload(self, ref, receipt='R-A', rate=1180):
         pdf = io.BytesIO()
-        samples.invoice(pdf, ref, [('PO-A', receipt, 10)])
+        samples.invoice(pdf, ref, [('PO-A', receipt, 10)], rate=rate)
         response = self.flow.c.post('/uploads', data=self.flow.form(),
                                     files={'files':(ref+'.pdf',pdf.getvalue())})
         self.assertEqual(response.status_code,200)
@@ -66,3 +66,16 @@ class DuplicateClaims(unittest.TestCase):
         recurring = self.upload('INV-44-R1B','R-NEW')
         self.assertNotIn('Matching claim',recurring.text)
         self.assertIn('Ready for approval',recurring.text)
+
+    def test_renumbered_invoice_one_rupee_difference_blocked(self):
+        """A ₹1 higher or lower renumbered copy (still inside price tolerance) must still be caught as a duplicate."""
+        original = self.upload('INV-44-R1', rate=1180)
+        self.assertIn('Approved by', self.action(original, 'approve').text)
+        for ref, rate in [('INV-44-R1-PLUS1', '1180.10'), ('INV-44-R1-MINUS1', '1179.90')]:
+            copy = self.upload(ref, rate=rate)
+            self.assertIn('Matching claim', copy.text)
+            self.assertNotIn('id="confirm"', copy.text)
+            self.assertEqual(self.action(copy, 'approve').status_code, 409)
+        exported = self.flow.c.get('/erp/json').json()
+        self.assertEqual([(r['invoice_id'], r['net_payable']) for r in exported],
+                         [('INV-44-R1', '11800.00')])

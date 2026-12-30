@@ -58,7 +58,9 @@
 .tolerance-info p{margin:7px 0}
 .choice-actions{flex-wrap:wrap}
 .choice-actions button:disabled{background:#eef1f6;color:#64748b;cursor:not-allowed}
-/* Highlight short-received / over-PO line quantities and auto-retry status clearly in the review pane. */
+/* Highlight short-received / over-PO line quantities, auto-retry status, and honest field verification provenance. */
 .match-summary .qty-short{color:#b42318;font-weight:600}
 .retry-note{margin-top:10px;font-size:13px;color:#924200;font-weight:500}
+.src-ok{color:#067056;font-weight:600;font-size:12px}
+.src-warn{color:#995000;font-weight:600;font-size:12px}
 #evidence{scroll-margin-top:90px}

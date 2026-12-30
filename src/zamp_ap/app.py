@@ -278,14 +278,15 @@ def source(request:Request,rid:str,page:int=0):
         return Response(reader.render(raw,page-1),media_type='image/png')
     return Response(raw,media_type='application/pdf',headers={'Content-Disposition':'attachment; filename="source.pdf"'})
 
-def investigate(sid,rid,expected,use_model=False):
+def investigate(sid,rid,expected,use_model=None):
+    if use_model is None: use_model=gemini_enabled()
     with workspace(sid) as (s,_):
         r=find(s,rid)
         refresh(s)
         if r['status']!='Needs review' or stamp(r)!=expected: return
         token,pending=agent.context(s,r)
         snapshot=copy.deepcopy(r)
-    # Run deterministic rules instantly (<5ms) instead of making up to 6 extra sequential Gemini tool calls.
+    # Use live Gemini tool-selection when enabled; runs asynchronously in production so extraction stays fast.
     result=agent.investigate(snapshot,token,pending,document(sid,snapshot['hash']),worker.issue(snapshot),use_model)
     with workspace(sid) as (s,_):
         r=find(s,rid)
@@ -337,8 +338,10 @@ def process(sid,rid,attempt):
         mixed=0<len(text_pages)<count
         outage=None
         outage_exc=None
+        independent_failed=False
         result=None
         raw_rows=[]
+        header_ocr=''
         verification_mode='text_layer' if is_digital else 'ocr'
         if ai and is_digital:
             # Digital PDF: run Gemini Vision and fast pdfplumber text extraction (~30ms) concurrently (zero Tesseract).
@@ -348,6 +351,7 @@ def process(sid,rid,attempt):
                     raw_rows=reader.independent(raw,deadline=deadline-10)
                 except (OSError,subprocess.SubprocessError):
                     raw_rows=[]
+                    independent_failed=True
                 try:
                     result=model_future.result()
                 except (httpx.HTTPError,TimeoutError,OSError,ValueError,KeyError,IndexError) as exc:
@@ -355,13 +359,15 @@ def process(sid,rid,attempt):
                     outage='Gemini'
                     outage_exc=exc
                     label='Local PDF'
+                # Preserve provisional Gemini reading as Failed whenever the independent PDF reader fails or times out.
+                if not raw_rows:
+                    outage='Independent PDF reader'
         elif ai and not is_digital:
-            # Scanned/mixed PDF: skip full-page table OCR, but run one fast (~0.4s) top-header strip OCR in parallel
-            # with Gemini (0 ms added wall latency) so invoice # and date always require independent proof.
+            # Scanned/mixed PDF: run one fast (~1.1s) full-page OCR pass in parallel with Gemini (0 ms added latency)
+            # to fail-closed verify 5 anchors (invoice #, date, supplier, subtotal, grand total) without table OCR noise.
             verification_mode='math_erp'
-            header_ocr=''
             with ThreadPoolExecutor(max_workers=1) as pool:
-                hdr_future=pool.submit(reader.header_text,raw,0,deadline-10)
+                hdr_future=pool.submit(reader.scan_anchor_text,raw,0,deadline-10)
                 try:
                     result=reader.model(raw,count,deadline=deadline-10)
                 except (httpx.HTTPError,TimeoutError,OSError,ValueError,KeyError,IndexError) as exc:
@@ -375,10 +381,10 @@ def process(sid,rid,attempt):
                                 schedule_retry(r,'Gemini transient error')
                     return
                 header_ocr=hdr_future.result()
-            # If Gemini reported invoice # or date on a later page of a multi-page scan, include that page's header too.
-            extra_pages={result[0].get(k,('',1,''))[1] for k in ('invoice','date')} - {0,1}
+            # On multi-page scans, include anchor OCR for any extra page where Gemini found a core header/total field.
+            extra_pages={result[0].get(k,('',1,''))[1] for k in ('invoice','date','supplier','net','gross')} - {0,1}
             for pg in sorted(p for p in extra_pages if 1<p<=count):
-                header_ocr+='\n'+reader.header_text(raw,pg-1,deadline-10)
+                header_ocr+='\n'+reader.scan_anchor_text(raw,pg-1,deadline-10)
         else:
             # Offline fallback when Gemini is disabled: preserve local text / Tesseract path with single_reader guard.
             raw_rows=reader.independent(raw,deadline=deadline-10)
@@ -405,15 +411,15 @@ def process(sid,rid,attempt):
             fields=reader.verify_scan(result,count,header_ocr=header_ocr)
         else:
             fields=reader.verify(result,raw_rows)
-            # Graceful non-waterfall fallback: only fall back to Math + ERP when the digital PDF has no readable text
-            # or a garbled embedded font (zero core headers grounded). Never override a clean text layer that caught a mismatch.
-            if ai and is_digital and not outage:
+            # Graceful non-waterfall fallback: only fall back to Math + ERP when the digital text reader succeeded
+            # (not an outage) yet grounded zero core headers (garbled embedded font). Never override an outage or clean disagreement.
+            if ai and is_digital and not outage and not independent_failed:
                 ev=fields['evidence']
                 core=('supplier','identity','invoice','net','gross')
                 present_core=[k for k in core if ev[k]['value']]
                 verified_core=sum(1 for k in present_core if ev[k]['verified'])
-                if not raw_rows or (present_core and verified_core==0):
-                    fields=reader.verify_scan(result,count,header_ocr=reader.header_text(raw,0,deadline-10))
+                if raw_rows and present_core and verified_core==0:
+                    fields=reader.verify_scan(result,count,header_ocr=reader.scan_anchor_text(raw,0,deadline-10))
                     verification_mode='math_erp'
                     ocr_source='Math + ERP fallback'
             else:
@@ -469,7 +475,13 @@ def process(sid,rid,attempt):
             r['route_on_read']=sid!=sources.CENTRAL and not worker.policy(s)['strict']
             worker.settle(s)
             investigate_stamp=stamp(r) if r['status']=='Needs review' else None
-        if investigate_stamp: investigate(sid,rid,investigate_stamp,use_model=False)
+        if investigate_stamp:
+            # Dispatch real Gemini agent investigation asynchronously in runtime so extraction stays fast (~5s),
+            # while running synchronously under AP_TESTING=1 for deterministic tests.
+            if os.getenv('AP_TESTING')=='1':
+                investigate(sid,rid,investigate_stamp)
+            else:
+                EXTRACTION_POOL.submit(investigate,sid,rid,investigate_stamp)
     except Exception as ex:
         with workspace(sid) as (s,_):
             r=find(s,rid)

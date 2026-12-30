@@ -137,7 +137,9 @@ def diagnostic_issues(run):
         if c['name'] == 'GST components' and c.get('ok') is False and not any('mismatch' in x for x in items):
             items.append(f'GST summary mismatch \u2014 {c["detail"]}.')
     for issue in reading_issues(run):
-        items.append(f'Verify {issue.lower()} against the PDF.')
+        # Honestly label unconfirmed model-read scan fields so reviewers know no independent proof matched.
+        suffix = ' (model-read, unconfirmed)' if run.get('verification_mode') == 'math_erp' else ''
+        items.append(f'Verify {issue.lower()} against the PDF{suffix}.')
     return items
 
 

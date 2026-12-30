@@ -689,46 +689,55 @@ def verify(result,rows):
     if not rows: other.append("No independent text available. Check the scan and OCR installation.")
     return dict(evidence=evidence,components=other,count=len(lines))
 
-def header_text(raw,page=0,deadline=None):
-    """Run one fast (~0.4s) OCR pass on only the top 48% header strip to independently verify invoice # and date."""
+def scan_anchor_text(raw,page=0,deadline=None):
+    """Run one fast (~1.1s) full-page grayscale --psm 6 OCR pass in parallel with Gemini to verify 5 core anchors."""
     from PIL import Image, ImageOps
     tess=find_tesseract()
     if not tess: return ''
     left=(deadline-time.monotonic()) if deadline else 15
     if left<=0.5: return ''
     try:
-        img_bytes=render(raw,page,scale=1.8,fmt='PNG')
-        img=Image.open(io.BytesIO(img_bytes)).convert('L')
-        # Crop strictly to the upper header zone (skipping line-item tables) and lightly boost contrast for faded scans.
-        crop=ImageOps.autocontrast(img.crop((0,0,img.width,int(img.height*0.48))),cutoff=1)
+        img_bytes=render(raw,page,scale=1.6,fmt='PNG')
+        img=ImageOps.autocontrast(Image.open(io.BytesIO(img_bytes)).convert('L'),cutoff=1)
         buf=io.BytesIO()
-        crop.save(buf,format='PNG')
+        img.save(buf,format='PNG')
         out=subprocess.run([tess,'stdin','stdout','--psm','6'],input=buf.getvalue(),capture_output=True,
                            timeout=min(12,max(0.5,left)),check=True)
         return out.stdout.decode(errors='replace')
     except (OSError,subprocess.SubprocessError,ValueError):
         return ''
 
-def verify_header_fields(evidence,text):
-    """Fail-closed independent verification of non-arithmetic header fields (invoice number and date) on scans."""
+# Backwards-compatible alias for earlier callers.
+header_text=scan_anchor_text
+
+def verify_scan_anchors(evidence,text):
+    """Fail-closed independent OCR confirmation of 5 non-cheatable scan anchors: invoice #, date, supplier, subtotal, grand total."""
+    from zamp_ap.procurement import money
     raw_text=str(text or '')
     upper=raw_text.upper()
-    # Verify invoice number with alphanumeric boundary matching so hallucinated IDs (e.g. INV-99-WRONG) are blocked.
+    has_ocr=bool(upper.strip())
+
+    def mark(field,ok):
+        if not field: return
+        field['verified']=bool(ok)
+        field['source']='OCR + Gemini' if ok else ('Model-read · unconfirmed' if field.get('value') else 'Missing')
+
+    # 1. Invoice number: exact alphanumeric sequence with word boundaries (blocks INV-99-WRONG and blank pages).
     inv_field=evidence.get('invoice')
     if inv_field:
         chunks=re.findall(r'[A-Z0-9]+',str(inv_field.get('value') or '').upper())
         matched=False
-        if chunks and upper.strip():
+        if chunks and has_ocr:
             pat=r'(?<![A-Z0-9])'+r'[\s\-/.:]*'.join(map(re.escape,chunks))+r'(?![A-Z0-9])'
             matched=bool(re.search(pat,upper))
-        inv_field['verified']=matched
-        if matched: inv_field['source']='Header OCR + Gemini'
-    # Verify invoice date by normalizing candidate date spans from the independent header strip.
+        mark(inv_field,matched)
+
+    # 2. Invoice date: normalized ISO date match against OCR date tokens.
     date_field=evidence.get('date')
     if date_field:
         wanted=_normalize_date(str(date_field.get('value') or ''))
         matched=False
-        if wanted and raw_text.strip():
+        if wanted and has_ocr:
             parsed=set()
             for m in re.findall(r'\d{1,4}[-/.]\d{1,2}[-/.]\d{2,4}',raw_text):
                 d=_normalize_date(m)
@@ -741,11 +750,46 @@ def verify_header_fields(evidence,text):
                         d=_normalize_date(' '.join(words[i:i+span]))
                         if d: parsed.add(d)
             matched=wanted in parsed
-        date_field['verified']=matched
-        if matched: date_field['source']='Header OCR + Gemini'
+        mark(date_field,matched)
+
+    # 3. Supplier legal name: core name words (or space-collapsed OCR glue like BHARATSTORES) must appear on the scan.
+    sup_field=evidence.get('supplier')
+    if sup_field:
+        matched=False
+        sup_val=str(sup_field.get('value') or '').strip()
+        if sup_val and has_ocr:
+            stop={'pvt','private','ltd','limited','llp','inc','corp','co','the','and'}
+            all_words=re.findall(r'[a-z0-9]+',sup_val.lower())
+            core=[w for w in all_words if w not in stop] or all_words
+            ocr_words=set(re.findall(r'[a-z0-9]+',raw_text.lower()))
+            ocr_flat=re.sub(r'[^a-z0-9]','',raw_text.lower())
+            matched=bool(core and (all(w in ocr_words for w in core) or ''.join(core) in ocr_flat))
+        mark(sup_field,matched)
+
+    # 4 & 5. Subtotal (net) and Grand Total (gross): exact paisa presence in OCR text (blocks blank pages and fake totals).
+    ocr_paise=set()
+    if has_ocr:
+        for m in re.findall(r'(?<![0-9])(\d{1,3}(?:,\s?\d{2,3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?![0-9])',raw_text):
+            try:
+                ocr_paise.add(money(Decimal(re.sub(r'[,\s]','',m))))
+            except Exception:
+                pass
+    for key in ('net','gross'):
+        fld=evidence.get(key)
+        if not fld: continue
+        matched=False
+        val=str(fld.get('value') or '').strip()
+        if val and ocr_paise:
+            try:
+                matched=money(Decimal(val)) in ocr_paise
+            except Exception:
+                matched=False
+        mark(fld,matched)
+
+verify_header_fields=verify_scan_anchors
 
 def verify_scan(result,page_count,header_ocr=None):
-    """Structure Gemini readings for Math + ERP verification on scanned PDFs with independent header proof."""
+    """Structure Gemini readings for Math + ERP verification on scanned PDFs with 5-anchor independent OCR proof."""
     from zamp_ap.procurement import money
     head,lines,components=result
     other=list(components)
@@ -760,11 +804,11 @@ def verify_scan(result,page_count,header_ocr=None):
             if not prefix and k=='currency':
                 if v.casefold() in ('rs','rs.','₹','inr') or (not v and has_gstin):
                     v='INR'
-            # Mark non-empty extracted values structurally present; rules.py enforces accounting math + ERP match,
-            # while verify_header_fields() below enforces fail-closed independent OCR proof for invoice # and date.
+            # Line items & ERP IDs are proved by exact-paisa accounting math + ERP cross-checks;
+            # verify_scan_anchors() below enforces fail-closed independent OCR proof on invoice, date, supplier, net, and gross.
             evidence[prefix+k]=dict(value=v,page=page or 1,quote=str(quote or ''),box=None,
-                                    verified=bool(v),source='Gemini + Math/ERP')
-    verify_header_fields(evidence,header_ocr)
+                                    verified=bool(v),source='Math + ERP + Gemini' if v else 'Missing')
+    verify_scan_anchors(evidence,header_ocr)
     # Automatically detect Taxable + GST line tables mathematically (replacing fragile Tesseract column-header OCR).
     def dec(val):
         try:

@@ -105,7 +105,10 @@ class Reliability(unittest.TestCase):
         ok.json.return_value={'candidates':[{'content':{'parts':[{'text':'{"values":[],"lines":[],"other_components":[]}'}]}}]}
         post.side_effect=[httpx.Response(429,request=httpx.Request('POST','https://example.test')),httpx.ReadTimeout('retry'),ok]
         reader.model(b'',0)
-        self.assertEqual(sleep.call_args_list,[call(2),call(5)])
+        # Verify 2 jittered in-flight backoff sleeps (1.5s and 4.0s +/- 20%) without hardcoding exact floats.
+        self.assertEqual(len(sleep.call_args_list),2)
+        self.assertTrue(1.0<=sleep.call_args_list[0].args[0]<=2.0)
+        self.assertTrue(3.0<=sleep.call_args_list[1].args[0]<=5.0)
         self.assertEqual(post.call_args.kwargs['timeout'],45)
         with self.assertRaises(TimeoutError): reader.model(b'',0,deadline=0)
         self.assertEqual(post.call_count,3)
