@@ -68,11 +68,11 @@ $env:AP_TESTING = '1'; $env:PYTHONPATH = 'src'
 .\.venv\Scripts\python -m unittest discover -s tests -v
 ```
 
-- **Automated coverage:** 146 tests covering 3-way matching, split GST, round-off, advances, competing claims, renumbered duplicates (including `±₹1` tweaks), blank-white-page, header-only, duplicate-row, serial-number-collision, ID `0/O` collision & end-anchor, tax-basis derivation, multi-page, and hallucinated-ID scan attacks, retries, and Gmail/workbook integrations.
-- **Sample scan check (local laptop):** 3 of 3 sample scans cleared (`samples/INV-46-scan.pdf`: ~1.9s OCR; `01_classic_cgst_clean_scan.pdf`: ~2.5s; `02_minimal_igst_faded_scan.pdf`: ~2.0s). On Render's free tier, OCR and the ruled-table fallback pass will be slower and should be measured directly on the deployed service.
+- **Automated coverage:** 147 tests covering 3-way matching, split GST, round-off, advances, competing claims, renumbered duplicates (including `±₹1` tweaks), blank-white-page, header-only, cancelled-prose, duplicate-row, serial-number-collision, ID `0/O` collision & end-anchor, tax-basis derivation, multi-page, and hallucinated-ID scan attacks, retries, and Gmail/workbook integrations.
+- **Sample scan check (local laptop):** 3 of 3 sample scans cleared (`samples/INV-46-scan.pdf`: ~1.9s OCR; `01_classic_cgst_clean_scan.pdf`: ~2.5s; `02_minimal_igst_faded_scan.pdf`: ~2.2s). On Render's free tier, OCR and the ruled-table fallback pass will be slower and should be measured directly on the deployed service.
 - **Known limits:**
   - Clearing 3 sample scans does not prove zero false holds on unseen layouts; genuinely illegible, unlabelled, ambiguous, or handwritten scans (or scans combining an unverified tax basis with a round-off residual) intentionally stay in **`Needs Review`** for human verification rather than risking a false **`Ready`**.
-  - Token-level OCR grounding verifies that extracted values appear in the expected row/columns on the page, not semantic negation prose (for example, a borderless note stating `"NOT SUPPLIED"` alongside item values). Goods lines never anchor above a detected table header, and human approval remains mandatory before export.
+  - Headerless rows containing extra unexplained words (such as `"Cancelled … NOT SUPPLIED"` in a prose sentence) are rejected, and goods rows never anchor above a detected table header. However, a separate cancellation or exclusion note printed *below* a real table row is not caught automatically — document-level negation semantics require human review before approval.
   - Approval records an audited ledger decision and CSV/JSON ERP export (`Ready for ERP`); no live bank payout or ERP write is performed.
 
 Further docs: [Architecture](docs/technical-architecture.md) · [Evaluation](docs/evaluation.md) · [Operations](docs/operations.md)

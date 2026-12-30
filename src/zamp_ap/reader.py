@@ -1172,6 +1172,24 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
         return ''
 
     # 3. Strong 1-to-1 Row Anchoring + Single-Use Column-Bound Token Grounding for every goods line.
+    def _row_words_explained(cells,used,reserved,prefix):
+        """When no table header is detected, require every 2+ letter word on the row to come from the line's fields."""
+        explained=set()
+        for k in ('code','description','unit','basis','po','receipt'):
+            val=evidence[prefix+k]['value']
+            if val:
+                explained.update(re.findall(r'[a-z]{2,}',val.lower()))
+                if k=='basis' and val.lower() in ('incl','excl'):
+                    explained.add(val.lower()+'usive')
+        for j,(cell_txt,_) in enumerate(cells):
+            if j in used or j in reserved: continue
+            # Checking 2+ letter words catches every prose/negation word ("no", "not", "cancelled", "supplied")
+            # while ignoring single-character OCR border noise (e.g. "|" or "_").
+            for word in re.findall(r'[a-z]{2,}',cell_txt.lower()):
+                if word not in explained:
+                    return False
+        return True
+
     used_rows=set()
     for i in range(1,len(lines)+1):
         prefix=f'{i}.'
@@ -1200,6 +1218,14 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
             qty_hit=_match_row_field(cells,'qty',evidence[prefix+'qty']['value'],centers,probe_used,reserved,code_x=code_x)
             if qty_hit: probe_used.update(qty_hit)
             if not (qty_hit or rate_hit or gross_hit): continue
+            if not centers:
+                # Without a detected table header, consume remaining line tokens and reject any unexplained prose words.
+                full_used=set(probe_used)
+                for extra_k in ('po','receipt','unit','basis','percent'):
+                    extra_hit=_match_row_field(cells,extra_k,evidence[prefix+extra_k]['value'],centers,full_used,reserved,code_x=code_x)
+                    if extra_hit: full_used.update(extra_hit)
+                if not _row_words_explained(cells,full_used,reserved,prefix):
+                    continue
             score=(4 if code_hit else 0)+(2 if desc_hit is not None else 0)+(3 if rate_hit else 0)+(3 if gross_hit else 0)+(2 if qty_hit else 0)
             if best is None or score>best[0]:
                 best=(score,idx)

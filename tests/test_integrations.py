@@ -711,6 +711,35 @@ class Integration(unittest.TestCase):
         rules.refresh(state_r)
         self.assertEqual(run_r['status'],'Needs review')
 
+    def test_cancelled_not_supplied_prose_scan_cannot_reach_ready(self):
+        """A headerless scan where item values appear only inside a 'Cancelled ... NOT SUPPLIED' sentence must hold."""
+        if not reader.find_tesseract(): self.skipTest('Tesseract required')
+        def draw(c):
+            c.setFont('Helvetica-Bold',15); c.drawString(40,785,'Meridian Drives Pvt Ltd')
+            c.setFont('Helvetica',10)
+            c.drawString(40,765,'Supplier ID: SYN-MD01')
+            c.drawString(40,748,'Buyer ID: B-01')
+            c.drawString(360,785,'Invoice no: INV-46')
+            c.drawString(360,768,'Date: 2026-12-22')
+            c.drawString(360,751,'Currency: INR')
+            # Deliberately NO table header: all values appear inside a prose cancellation note.
+            c.setFont('Helvetica',9)
+            c.drawString(35,660,'Cancelled: MTR-10 Drive motor assembly PO-B R-B EA 8 1,180.00 18% 9,440.00 - NOT SUPPLIED')
+            c.setFont('Helvetica',10)
+            c.drawString(360,560,'Subtotal 8,000.00')
+            c.drawString(360,542,'Tax 1,440.00')
+            c.drawString(360,524,'Invoice total 9,440.00')
+        scan=self._rasterize([draw])
+        ref_pdf=self.path.with_suffix('.pdf')
+        invoice(ref_pdf,'INV-46',[('PO-B','R-B',8)])
+        with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=self.model_response(ref_pdf.read_bytes())):
+            review=self.flow.c.post('/uploads',data=self.flow.form(),files={'files':('cancelled-prose.pdf',scan)})
+            r=self.run_data(review)
+            self.assertEqual(r['status'],'Needs review')
+            self.assertNotIn('id="confirm"',review.text)
+            for lf in ('1.code','1.qty','1.rate','1.gross'):
+                self.assertFalse(r['evidence'][lf]['verified'],lf)
+
     def test_blank_white_scan_cannot_reach_ready(self):
         """A blank white scanned PDF must never become Ready even if the model returns exact PO values."""
         if not reader.find_tesseract(): self.skipTest('Tesseract required')
