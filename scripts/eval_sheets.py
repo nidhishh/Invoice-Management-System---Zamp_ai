@@ -117,7 +117,7 @@ def scenarios():
         ],
         'PO Register': [
             ['PO No', 'Line', 'Vendor', 'Buyer', 'Part No', 'Item', 'Unit', 'Qty',
-             'Net Rate', 'GST', 'Total PO Value', 'Currency', 'Version', 'PO Status'],
+             'Net Rate', 'GST', 'Total PO Value', 'Currency', 'Version', 'Row Status'],
             ['--- WEEK 1 ---', '', '', '', '', '', '', '', '', '', '', '', '', ''],
             ['PO-A', '1', 'V1', 'B-01', 'MTR-10', 'Industrial electric motor', 'EA',
              '50', 'Rs. 1,000', '18%', 'Rs. 59,000.00', 'INR', '1', 'Active'],

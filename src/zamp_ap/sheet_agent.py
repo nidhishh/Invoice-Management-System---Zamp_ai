@@ -187,7 +187,11 @@ def _heuristic_plan(tabs: list[dict]) -> list[dict]:
                          'columns': {}, 'status_col': None, 'reason': 'No matching AP/procurement columns found'})
         else:
             _, target, r_idx, mapping, norm_row = best
-            status_col = next((i for i, h in enumerate(norm_row) if h in ('status', 'po status', 'state')), None)
+            # Detect any unmapped status/state column (e.g. 'Row Status', 'Order Status', 'PO Status', 'GRN Status')
+            # so cancelled/void rows are quarantined without colliding with mapped canonical columns like Vendors.status.
+            mapped_cols = set(mapping.values())
+            status_col = next((i for i, h in enumerate(norm_row)
+                               if i not in mapped_cols and (h in ('status', 'state') or 'status' in h.split())), None)
             plan.append({'file': t['file'], 'tab': t['tab'], 'target': target, 'header_row': r_idx,
                          'columns': mapping, 'status_col': status_col,
                          'reason': f'Matched {len(mapping)}/{len(FIELDS[target])} {target} columns'})

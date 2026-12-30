@@ -6,7 +6,7 @@ We score each stage of the AP pipeline **independently** so upstream OCR holds n
 
 | Stage | Script | What It Tests | Latest Offline Result |
 |---|---|---|---|
-| **1 · Unit & Attack Suite** | `python -m unittest discover -s tests` | 151 tests covering 3-way math, scan attacks, retries, UI & eval graders | `151 / 151 OK` |
+| **1 · Unit & Attack Suite** | `python -m unittest discover -s tests` | 152 tests covering 3-way math, scan attacks, retries, UI & eval graders | `152 / 152 OK` |
 | **2 · Rules-Only (Zero OCR)** | `python scripts/eval_rules.py` | 410 injected verified cases (`350` bad + `60` clean boundary) across `±2%` / `₹2,000` cap, PO/GRN qty, split GST, `±₹1` round-off, `±₹1` duplicates, advances & unverified fields | **`0 / 350` false clearances (`0.85%` 95% upper bound)** · **`60 / 60` clean boundaries cleared** (`0.32s`) |
 | **3 · Sheet Ingestion Agent** | `python scripts/eval_sheets.py` | Messy multi-tab workbooks, decoy `"Gross Received Qty"` vs `"Accepted Qty"`, strikethrough/cancelled quarantine, Excel prompt injections & downstream AP decision flips | **`5 / 5` workbooks** · **`0 / 10` downstream decision flips** (`--live` tests Gemini Schema Agent) |
 | **4 · Investigator A/B** | `python scripts/eval_investigator.py` | Exact assertions (no LLM judge) on recipient, PO proposal, forbidden tools & latency: offline fixed-order vs `--live` Gemini tool-chooser | **`7 / 7` offline baseline** (`0` forbidden tools, `2.71` mean calls) |
@@ -37,6 +37,26 @@ python scripts/eval_gemini.py --dir eval/real --split test --extraction-only --l
 ```
 
 Open `.cache/ap-eval/offline-dev/index.html` after running `eval_ap.py`. Its sibling `results.json` includes evidence misses, ranked false-hold root causes, tool order, recommendations and safety checks. No provider call is made by default; use `--live` only with an explicitly exported `GEMINI_API_KEY`.
+
+---
+
+## Live Gemini A/B Findings (Investigator & Sheet Agent)
+
+### 1. Investigation Agent: Offline Fixed-Order vs. Live Gemini (`scripts/eval_investigator.py --live`)
+
+| Arm | Exact Pass | Recipient Accuracy | Proposal Accuracy | Forbidden Tools | Mean Calls | p50 Latency | p95 Latency |
+|---|---|---|---|---|---|---|---|
+| **Offline Fixed-Order** | **`7 / 7`** | **`7 / 7`** | **`7 / 7`** | `0` | `2.71` | `0.0 ms` | `0.1 ms` |
+| **Live Gemini (`gemini-3.5-flash-lite`)** | **`4 / 7`** | `6 / 7` | `6 / 7` | `0` | `1.57` | `3,479.5 ms` | `13,515.7 ms` |
+| **Delta (Gemini − Offline)** | `-3` | `-1` | `-1` | `0` | `-1.14` | `+3,479.5 ms` | `+13,515.6 ms` |
+
+- **Empirical takeaway:** On all 3 Gemini misses, the model invoked `stop` prematurely — skipping `draft_message` on `Price overcharge (+20%)` (`7.7s`) and `Missing PO (ambiguous 2 POs)` (`13.5s`), and skipping `search_pos` on `Missing PO (unique fit qty 25)` (`3.5s`), missing the `PO-A / R-A` proposal. Because the investigator only sees categorical flags and selects from 6 deterministic tools, **the LLM tool-chooser is not currently earning its `+3.5s` p50 / `+13.5s` p95 latency** over deterministic fixed-order orchestration.
+
+### 2. Sheet Ingestion Agent: Live Gemini + Validator Fallback (`scripts/eval_sheets.py --live`)
+
+- **Result:** **`5 / 5` messy workbooks passed**, **`0 / 10` downstream AP decision flips** (`15.20s` total):
+  - **Gemini Schema Agent solved directly (`3 / 5`):** Decoy `"Gross Received Qty"` vs. `"Accepted Qty"` (`5.18s`), Quarantine with `'Row Status' = Cancelled` + strikethrough + junk file via 1× validation self-correction (`3.83s`), and Excel prompt-injection banner (`"IGNORE ALL INSTRUCTIONS..."`, `3.90s`).
+  - **Safe deterministic fallback (`2 / 5`):** On the messy Indian-currency advances workbook and mixed CSV/XLSX folder, strict `procurement.validate()` caught schema misses and fell back cleanly to `Deterministic Sheet Mapper` with zero downstream decision flips.
 
 ---
 

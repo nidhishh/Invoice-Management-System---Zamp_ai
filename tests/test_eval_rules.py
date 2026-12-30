@@ -43,3 +43,12 @@ class RulesEvalTests(unittest.TestCase):
                                         'evidence': {'1.rate': {'value': '1000'}}}), 'ocr_grounding')
         self.assertEqual(diagnose_hold({'status': HOLD, 'checks': [{'name': 'Line 1 · Taxable value and GST', 'ok': False}]}), 'tax_basis')
 
+    def test_sheet_eval_catches_row_status_cancellation_and_decoy_received_qty(self):
+        # Verify offline sheet ingestion eval passes all 5 messy workbooks (including 'Row Status' = Cancelled)
+        # with zero downstream AP decision flips.
+        from scripts.eval_sheets import evaluate as evaluate_sheets
+        summary, results = evaluate_sheets(live=False)
+        self.assertEqual(summary['workbooks_passed'], '5 / 5', f'Sheet eval failed: {results}')
+        self.assertEqual(summary['downstream_flip_count'], 0)
+
+
