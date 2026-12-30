@@ -185,11 +185,56 @@ def review(state,r,now,advance=None):
               f'Taxable {values[-1]} + printed GST = {gross} ({basis} rate)' if gross is not None else
               'Check taxable value, quantity, rate, GST columns and summary against the invoice')
     derived=gst is not None and gst is not False and not e['tax']['value']
+    # Derive tax basis ('incl' vs 'excl') from verified qty, rate, tax%, line gross, and header net/gross.
+    # Accept ONLY if strictly one reading balances to the exact paisa (0% tax, conflicts, or round-off gaps stay held).
+    derived_basis={}
+    inv_net,inv_gross=read('net'),read('gross')
+    if r['count'] and inv_net is not None and inv_gross is not None and inv_net>0 and inv_gross>0:
+        unverified_basis=[i for i in range(1,r['count']+1) if i not in taxable and read(f'{i}.basis') is None]
+        if unverified_basis:
+            line_bases={}
+            ok_all=True
+            calc_net=calc_gross=0
+            for i in range(1,r['count']+1):
+                if i in taxable:
+                    tb,tg=taxable[i]
+                    tnet=read(f'{i}.gross')
+                    if tb not in ('incl','excl') or tg is None or tnet is None:
+                        ok_all=False; break
+                    calc_net+=money(tnet)
+                    calc_gross+=money(tg)
+                    continue
+                q,rt,pct,lg=[read(f'{i}.{k}') for k in ('qty','rate','percent','gross')]
+                if None in (q,rt,pct,lg) or q<=0 or rt<=0 or lg<=0 or pct>100:
+                    ok_all=False; break
+                verified_b=read(f'{i}.basis')
+                if verified_b in ('incl','excl'):
+                    cand=verified_b
+                else:
+                    cands=[]
+                    if money(q*rt)==money(lg): cands.append('incl')
+                    if money(q*rt*(1+pct/100))==money(lg): cands.append('excl')
+                    # Hold if 0 or 2 bases fit (e.g. 0% tax) or if the model claimed the opposite basis.
+                    raw_b=str(e[f'{i}.basis']['value'] or '').strip().lower()
+                    if len(cands)!=1 or (raw_b and raw_b!=cands[0]):
+                        ok_all=False; break
+                    cand=cands[0]
+                    line_bases[i]=cand
+                factor=1+pct/100
+                calc_net+=money(q*rt/(factor if cand=='incl' else 1))
+                calc_gross+=money(lg)
+            inv_tax=read('tax')
+            tax_ok=(inv_tax is None) or (calc_gross-calc_net==money(inv_tax))
+            if ok_all and line_bases and calc_net==money(inv_net) and calc_gross==money(inv_gross) and tax_ok:
+                derived_basis=line_bases
     for k,f in e.items():
         if k=='tax' and derived: continue
         # Exempt N.basis from literal text grounding once Taxable + GST arithmetic proved 'excl'
         # (whether the model left basis empty or returned 'excl'). Never exempt unverified 'incl'.
         if k.endswith('.basis') and str(f['value'] or '').strip().lower() in ('','excl') and taxable.get(int(k.split('.')[0]),(None,None))[1] is not None:
+            continue
+        # Exempt N.basis once verified line arithmetic + invoice net/gross uniquely proved 'incl' or 'excl'.
+        if k.endswith('.basis') and int(k.split('.')[0]) in derived_basis:
             continue
         # On scanned PDFs (math_erp), don't fail solely on a wrapped/noisy description once item code and numeric line fields are verified.
         if r.get('verification_mode')=='math_erp' and k.endswith('.description'):
@@ -270,6 +315,9 @@ def review(state,r,now,advance=None):
         if i in taxable:
             basis,total=taxable[i]
             comparison[i-1]['basis']=basis if total is not None else comparison[i-1]['basis']
+        elif i in derived_basis:
+            basis=derived_basis[i]
+            comparison[i-1]['basis']=basis
         if total is None: all_gross=False
         else: gross_sum+=money(total)
         net=None

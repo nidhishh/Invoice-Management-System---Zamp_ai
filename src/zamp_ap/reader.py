@@ -197,15 +197,7 @@ def preprocess_scan(img_bytes):
     """Grayscale, autocontrast, and auto-deskew small tilts (-1.5° to +1.5°) before Tesseract OCR."""
     from PIL import Image, ImageOps
     img=Image.open(io.BytesIO(img_bytes)).convert('L')
-    # Preserve crisp anti-aliased ink on already high-contrast black-on-white scans (>=90% pure white & dark ink <=20).
-    # Clipping cutoff=1 on sparse white pages crushes gray glyph edges to solid black (fusing "R-B" / "incl");
-    # faded or paper-grain scans (<90% pure white) still receive autocontrast(cutoff=1) as before.
-    hist=img.histogram()
-    total_px=sum(hist) or 1
-    lo,_=img.getextrema()
-    white_ratio=sum(hist[250:])/total_px
-    if not (white_ratio>=0.90 and lo<=20):
-        img=ImageOps.autocontrast(img,cutoff=1)
+    img=ImageOps.autocontrast(img,cutoff=1)
     # Downsample for fast projection-variance tilt estimation.
     tw=400
     th=max(1,int(img.height*(tw/img.width)))
@@ -821,17 +813,33 @@ def extract_header_refs(rows,first_table_idx):
     # Only allow header inheritance when exactly one unique PO or GRN reference is printed.
     return (next(iter(pos)) if len(pos)==1 else None),(next(iter(grns)) if len(grns)==1 else None)
 
+def _id_0o_key(val):
+    """Canonicalize an ID strictly by collapsing a duplicated 0O/O0 pair to 0 and folding O -> 0."""
+    alnum=re.sub(r'[^A-Z0-9]','',str(val or '').strip().upper())
+    return re.sub(r'0O|O0','0',alnum).replace('O','0')
+
 def _id_in_text(val,raw_text,known_pool=()):
-    """Match an ID/GSTIN verbatim in OCR text, or allow <=2 glyph confusions ONLY with Mod-36 checksum + unique ERP match."""
+    """Match an ID/GSTIN in OCR text with a fail-closed 0/O collision guard before exact match."""
     clean=str(val or '').strip().upper()
     if not clean or not raw_text.strip(): return False
     chunks=re.findall(r'[A-Z0-9]+',clean)
     if not chunks: return False
+    # Run the 0/O collision check BEFORE exact match: if two distinct known records share the same 0/O key
+    # (e.g. SYN-MD01 and SYN-MDO1), even a verbatim OCR reading may have misread 0 as O, so hold.
+    pool=[str(x).strip().upper() for x in (known_pool or ()) if str(x).strip()]
+    target_key=_id_0o_key(clean)
+    distinct_same_key={x for x in pool if _id_0o_key(x)==target_key}
+    if len(distinct_same_key)>1: return False
+    # Anchor at both ends so SYN-MD01 never matches inside SYN-MD012 or XSYN-MD01.
     pat=r'(?<![A-Z0-9])'+r'[\s\-/.:]*'.join(map(re.escape,chunks))+r'(?![A-Z0-9])'
     if re.search(pat,raw_text.upper()): return True
+    # Strict 0/O + collapsed-0O/O0 normalization against a uniquely matched known vendor/buyer ID (nothing looser).
+    if len(distinct_same_key)==1 and next(iter(distinct_same_key))==clean and pool.count(clean)==1:
+        chunk_pats=[''.join('(?:0O|O0|[0O])' if ch in '0O' else re.escape(ch) for ch in chnk) for chnk in chunks]
+        pat_0o=r'(?<![A-Z0-9])'+r'[\s\-/.:]*'.join(chunk_pats)+r'(?![A-Z0-9])'
+        if re.search(pat_0o,raw_text.upper()): return True
     # Strict GSTIN fuzziness guard: requires valid Mod-36 checksum AND unique match in workspace registry.
     if len(clean)==15 and valid_gstin_checksum(clean):
-        pool=[str(x).strip().upper() for x in (known_pool or ())]
         if pool.count(clean)!=1: return False
         # Normalize currency-glyph OCR speckle (adjacent Y¥/¥Y duplicate and standalone ¥ -> Y) before scanning 15-char OCR tokens.
         norm_text=re.sub(r'Y¥|¥Y','Y',raw_text.upper()).replace('¥','Y')
@@ -1000,19 +1008,11 @@ def _match_row_field(cells,field,val,centers,used_cells,reserved_serial,*,next_r
     if field=='basis':
         wanted=val.lower()
         if wanted not in ('incl','excl'): return None
-        # Allow exact tokens plus 4-char trailing 'l' OCR glyph confusions (inc1/inc|/inci vs exc1/exc|/exci).
-        # Never match 3-char "Inc." or the opposite basis; allow 'cl->d' ligature (ind/exd) ONLY inside an explicit Basis column.
-        stem=wanted[:3]
-        exact_tokens={wanted,wanted+'usive',stem+'1',stem+'|',stem+'i'}
         for j,(text,box) in enumerate(cells):
             if j in used_cells or j in reserved_serial: continue
             if 'basis' in centers and not col_ok(box,'basis'): continue
-            tok=text.strip(' .,:;()[]‘’"\'`~*°').lower()
-            clean=re.sub(r'[^a-z]','',tok)
-            if tok in exact_tokens or clean in (wanted,wanted+'usive'):
-                return [j]
-            if 'basis' in centers and col_ok(box,'basis') and clean==stem[:-1]+'d':
-                return [j]
+            clean=re.sub(r'[^a-z]','',text.lower())
+            if clean in (wanted,wanted+'usive'): return [j]
         return None
 
     if field=='description':
@@ -1143,12 +1143,14 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
 
     # 2. Detect table columns per page & extract unique explicitly labelled header PO/GRN references.
     page_centers={}
+    page_header_idx={}
     header_row_idxs=set()
     first_table_idx=None
     for idx,(pg,text,cells) in enumerate(ocr_rows):
         c=detect_scan_columns(cells)
         if c:
             page_centers.setdefault(pg,c)
+            page_header_idx.setdefault(pg,idx)
             header_row_idxs.add(idx)
             if first_table_idx is None: first_table_idx=idx
     # Carry Page 1's table column layout onto continuation pages if a multi-page scan omits repeated column headings.
@@ -1178,6 +1180,9 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
         best=None
         for idx,(pg,text,cells) in enumerate(ocr_rows):
             if pg!=page or idx in used_rows or idx in header_row_idxs or summary_re.search(text):
+                continue
+            # When a table column header is detected on this page, never anchor goods lines above it.
+            if pg in page_header_idx and idx<=page_header_idx[pg]:
                 continue
             reserved=_serial_indices(cells,centers)
             wrap=wrap_text(idx)

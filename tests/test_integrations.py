@@ -638,33 +638,78 @@ class Integration(unittest.TestCase):
             self.assertEqual(r['status'],'Needs review')
             self.assertFalse(r['evidence']['2.code']['verified'])
 
-    def test_preprocess_preserves_clean_scan_antialiasing_and_basis_guard(self):
-        """High-contrast white scans keep anti-aliased gray edges while faded scans still get contrast-stretched; basis stays strict."""
-        from PIL import Image, ImageDraw
-        # Clean black-on-white scan with anti-aliased gray strokes (~99% white) must not crush gray edge pixels to 0.
-        clean_im=Image.new('L',(600,200),255)
-        draw=ImageDraw.Draw(clean_im)
-        draw.rectangle([20,40,30,60],fill=0)
-        draw.rectangle([31,40,41,60],fill=120)
-        buf=io.BytesIO(); clean_im.save(buf,format='PNG')
-        out_clean,_=reader.preprocess_scan(buf.getvalue())
-        res_clean=Image.open(io.BytesIO(out_clean)).convert('L')
-        self.assertGreater(res_clean.getpixel((35,50)),80)
-        # Faded gray-background scan (paper=210, ink=100) must still be contrast-stretched to near-0 / near-255.
-        faded_im=Image.new('L',(600,200),210)
-        ImageDraw.Draw(faded_im).rectangle([20,40,120,140],fill=100)
-        buf2=io.BytesIO(); faded_im.save(buf2,format='PNG')
-        out_faded,_=reader.preprocess_scan(buf2.getvalue())
-        lo_f,hi_f=Image.open(io.BytesIO(out_faded)).convert('L').getextrema()
-        self.assertLessEqual(lo_f,10)
-        self.assertGreaterEqual(hi_f,245)
-        # Basis OCR guard: rejects "Inc." and opposite basis ("excl"), accepts "inc1" and column-bound "ind".
-        centers={'description':0.2,'basis':0.75}
-        self.assertIsNone(reader._match_row_field([('Acme',[0.1,0,0.2,1]),('Inc.',[0.21,0,0.28,1])],'basis','incl',{},set(),set()))
-        self.assertIsNone(reader._match_row_field([('excl',[0.72,0,0.78,1])],'basis','incl',centers,set(),set()))
-        self.assertIsNone(reader._match_row_field([('Ind.',[0.18,0,0.24,1])],'basis','incl',centers,set(),set()))
-        self.assertEqual(reader._match_row_field([('inc1',[0.72,0,0.78,1])],'basis','incl',centers,set(),set()),[0])
-        self.assertEqual(reader._match_row_field([('ind',[0.72,0,0.78,1])],'basis','incl',centers,set(),set()),[0])
+    def test_id_0o_normalization_collision_and_end_anchors(self):
+        """0/O + collapsed-0O matching requires a unique known record, checks collisions before exact match, and anchors both ends."""
+        # Unique known vendor accepts verbatim, 0<->O, and collapsed 0O/O0 — and nothing looser.
+        pool=['SYN-MD01','SYN-AB02']
+        self.assertTrue(reader._id_in_text('SYN-MD01','Supplier ID: SYN-MD01',pool))
+        self.assertTrue(reader._id_in_text('SYN-MD01','Supplier ID: SYN-MDO1',pool))
+        self.assertTrue(reader._id_in_text('SYN-MD01','Supplier ID: SYN-MD0O1',pool))
+        self.assertTrue(reader._id_in_text('SYN-MD01','Supplier ID: SYN-MDO01',pool))
+        for bad in ('SYN-MD001','SYN-MDOO1','SYN-MD0I','SYN-MD1','SYN-MD012','SYN-MDO12','XSYN-MD01'):
+            self.assertFalse(reader._id_in_text('SYN-MD01',f'Supplier ID: {bad}',pool),bad)
+        # Collision check runs BEFORE exact match: when both SYN-MD01 and SYN-MDO1 exist, hold even verbatim SYN-MDO1.
+        colliding=['SYN-MD01','SYN-MDO1']
+        for printed in ('SYN-MDO1','SYN-MD01','SYN-MD0O1'):
+            self.assertFalse(reader._id_in_text('SYN-MDO1',f'Supplier ID: {printed}',colliding),printed)
+            self.assertFalse(reader._id_in_text('SYN-MD01',f'Supplier ID: {printed}',colliding),printed)
+        # End-to-end check: colliding vendor ID in workspace holds an otherwise-clean scanned invoice.
+        if reader.find_tesseract():
+            with workspace(self.sid) as (s,_):
+                s['data']['Vendors'].append(dict(vendor_id='V99',legal_name='Meridian Drives Clone Pvt Ltd',
+                                                 identity_reference='SYN-MDO1',status='Approved',currency='INR'))
+            ref_pdf=self.path.with_suffix('.pdf')
+            invoice(ref_pdf,'INV-46',[('PO-B','R-B',8)])
+            with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=self.model_response(ref_pdf.read_bytes())):
+                review=self.flow.upload('46-scan')
+                r=self.run_data(review)
+                self.assertEqual(r['status'],'Needs review')
+                self.assertFalse(r['evidence']['identity']['verified'])
+
+    def test_tax_basis_derived_only_when_uniquely_balanced(self):
+        """Unverified tax basis clears only when verified qty/rate/tax%/line/net/gross uniquely balance; 0%, conflicts, and round-off hold."""
+        from copy import deepcopy
+        from tests.test_reliability import fixture
+        from zamp_ap import rules
+        # 1. Positive: incl uniquely balances (30 * 1180 = 35400; net=30000, gross=35400) even when 1.basis is unverified.
+        state,run=deepcopy(fixture())
+        run['evidence']['1.basis'].update(value='incl',verified=False)
+        rules.refresh(state)
+        self.assertEqual(run['status'],'Ready',run['checks'])
+        self.assertFalse(run['evidence']['1.basis']['verified'])
+        # 2. Positive: excl uniquely balances (rate=1000 excl 18% -> gross=35400) when 1.basis is blank & unverified.
+        state_e,run_e=deepcopy(fixture())
+        run_e['evidence']['1.rate']['value']='1000'
+        run_e['evidence']['1.basis'].update(value='',verified=False)
+        rules.refresh(state_e)
+        self.assertEqual(run_e['status'],'Ready',run_e['checks'])
+        # 3. Negative (conflict): model claims 'excl' while verified math balances only 'incl' -> must hold.
+        state_c,run_c=deepcopy(fixture())
+        run_c['evidence']['1.basis'].update(value='excl',verified=False)
+        rules.refresh(state_c)
+        self.assertEqual(run_c['status'],'Needs review')
+        # 4. Negative (0% tax): both 'incl' and 'excl' satisfy 30 * 1000 = 30000 -> ambiguous -> must hold.
+        state_z,run_z=deepcopy(fixture())
+        for p in state_z['data']['PO_Lines']: p['tax_rate']='0'
+        run_z['evidence']['1.rate']['value']='1000'
+        run_z['evidence']['1.percent']['value']='0'
+        run_z['evidence']['1.gross']['value']='30000'
+        run_z['evidence']['1.basis'].update(value='',verified=False)
+        run_z['evidence']['2.rate']['value']='1000'
+        run_z['evidence']['2.percent']['value']='0'
+        run_z['evidence']['2.gross']['value']='10000'
+        run_z['evidence']['tax']['value']='0'
+        run_z['evidence']['gross']['value']='40000'
+        rules.refresh(state_z)
+        self.assertEqual(run_z['status'],'Needs review')
+        # 5. Negative (round-off gap): exact-paisa basis derivation safely holds when invoice gross includes round-off.
+        state_r,run_r=deepcopy(fixture())
+        run_r['evidence']['1.basis'].update(value='incl',verified=False)
+        run_r['evidence']['gross']['value']='47200.30'
+        run_r['components'].append('Round Off Rs. +0.30')
+        run_r['ocr_rows'].append(dict(page=1,text='Round Off Rs. +0.30'))
+        rules.refresh(state_r)
+        self.assertEqual(run_r['status'],'Needs review')
 
     def test_blank_white_scan_cannot_reach_ready(self):
         """A blank white scanned PDF must never become Ready even if the model returns exact PO values."""
