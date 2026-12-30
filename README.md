@@ -69,10 +69,14 @@ $env:AP_TESTING = '1'; $env:PYTHONPATH = 'src'
 ```
 
 - **Automated coverage:** 147 tests covering 3-way matching, split GST, round-off, advances, competing claims, renumbered duplicates (including `±₹1` tweaks), blank-white-page, header-only, cancelled-prose, duplicate-row, serial-number-collision, ID `0/O` collision & end-anchor, tax-basis derivation, multi-page, and hallucinated-ID scan attacks, retries, and Gmail/workbook integrations.
-- **Sample scan check (local laptop):** 3 of 3 sample scans cleared (`samples/INV-46-scan.pdf`: ~1.9s OCR; `01_classic_cgst_clean_scan.pdf`: ~2.5s; `02_minimal_igst_faded_scan.pdf`: ~2.2s). On Render's free tier, OCR and the ruled-table fallback pass will be slower and should be measured directly on the deployed service.
+- **Unseen live benchmark (`52e37ed`, zero post-hoc tuning):** 28 unseen invoices (`24` blind third-party scans from `Divya52/indian-gst-invoices` `row_index >= 30` spanning `classic`, `minimal`, unseen `thermal` POS receipts, and `handwritten` bills + `4` adversarial attacks) run live with `gemini-3.5-flash-lite` + local Tesseract OCR:
+  - **False `Ready` (false clearances): `0 / 10` (`0.0%`)** — zero bad or adversarial invoices cleared.
+  - **Touchless `Ready` rate: `2 / 18` (`11.1%`)** · **False holds (safe escalations): `16 / 18`** · **Pipeline crashes: `0 / 28`**.
+  - **Why 16 clean scans held:** 5 were unseen narrow `thermal` POS receipts, 4 were 1–2 cell strict OCR/0%-GST holds, 4 were heavy degradation/Gemini GSTIN misreads (`O`→`0`, `I`→`1`) caught by checksum/OCR, and 3 were dense/handwritten scans.
+  - **Local latency:** median `11.75s`, mean `17.32s`, p95 `50.21s` (includes synchronous Gemini investigation on held runs; Render's free tier will be slower). Full 28-case breakdown: [docs/evaluation.md](docs/evaluation.md).
 - **Known limits:**
-  - Clearing 3 sample scans does not prove zero false holds on unseen layouts; genuinely illegible, unlabelled, ambiguous, or handwritten scans (or scans combining an unverified tax basis with a round-off residual) intentionally stay in **`Needs Review`** for human verification rather than risking a false **`Ready`**.
-  - Headerless rows containing extra unexplained words (such as `"Cancelled … NOT SUPPLIED"` in a prose sentence) are rejected, and goods rows never anchor above a detected table header. However, a separate cancellation or exclusion note printed *below* a real table row is not caught automatically — document-level negation semantics require human review before approval.
+  - Strict fail-closed scan grounding deliberately favors **0% false clearances** over high touchless rates on degraded scans or unseen non-tabular layouts (such as narrow thermal receipts or handwritten bills); genuinely illegible, unlabelled, ambiguous, or 0%-tax scans (or scans combining an unverified tax basis with a round-off residual) intentionally stay in **`Needs Review`** for human verification.
+  - Headerless rows containing extra unexplained words (such as `"Cancelled … NOT SUPPLIED"` in a prose sentence) are rejected, and goods rows never anchor above a detected table header. Handwritten or typed notes outside a goods row, such as cancellations, are not interpreted. A reviewer must read the source page before approving.
   - Approval records an audited ledger decision and CSV/JSON ERP export (`Ready for ERP`); no live bank payout or ERP write is performed.
 
 Further docs: [Architecture](docs/technical-architecture.md) · [Evaluation](docs/evaluation.md) · [Operations](docs/operations.md)
