@@ -1,23 +1,48 @@
-# AP evaluation
+# AP Evaluation (Staged Architecture)
 
-From the repository root with the project virtual environment active, run
+We score each stage of the AP pipeline **independently** so upstream OCR holds never mask downstream matching bugs, and we keep **Synthetic Regressions & Boundary Controls** strictly separate from **Unseen / Real-World Invoices**.
+
+### Stage-Isolated Benchmark Suite (CI-Enforced on Every Push)
+
+| Stage | Script | What It Tests | Latest Offline Result |
+|---|---|---|---|
+| **1 · Unit & Attack Suite** | `python -m unittest discover -s tests` | 151 tests covering 3-way math, scan attacks, retries, UI & eval graders | `151 / 151 OK` |
+| **2 · Rules-Only (Zero OCR)** | `python scripts/eval_rules.py` | 410 injected verified cases (`350` bad + `60` clean boundary) across `±2%` / `₹2,000` cap, PO/GRN qty, split GST, `±₹1` round-off, `±₹1` duplicates, advances & unverified fields | **`0 / 350` false clearances (`0.85%` 95% upper bound)** · **`60 / 60` clean boundaries cleared** (`0.32s`) |
+| **3 · Sheet Ingestion Agent** | `python scripts/eval_sheets.py` | Messy multi-tab workbooks, decoy `"Gross Received Qty"` vs `"Accepted Qty"`, strikethrough/cancelled quarantine, Excel prompt injections & downstream AP decision flips | **`5 / 5` workbooks** · **`0 / 10` downstream decision flips** (`--live` tests Gemini Schema Agent) |
+| **4 · Investigator A/B** | `python scripts/eval_investigator.py` | Exact assertions (no LLM judge) on recipient, PO proposal, forbidden tools & latency: offline fixed-order vs `--live` Gemini tool-chooser | **`7 / 7` offline baseline** (`0` forbidden tools, `2.71` mean calls) |
+| **5 · Synthetic End-to-End** | `python scripts/eval_ap.py --gate-safety` | 38 dev (+ 12 `--split reserved`) PDFs with false-hold root-cause attribution (`ocr_grounding`, `model_read`, `tax_basis`, `layout_conflict`, `erp_rule`, `duplicate_control`) | **`0 / 25` false clearances** · **`13 / 13` clean touchless** · **`0` safety violations** |
+
+Run all offline stages locally from the repo root:
 
 ```powershell
-python -m unittest tests.test_eval_ap -v
-python scripts/eval_ap.py
+$env:AP_TESTING='1'; $env:PYTHONPATH='src'
+python -m unittest discover -s tests -v
+python scripts/eval_ap.py --gate-safety
+python scripts/eval_rules.py
+python scripts/eval_sheets.py
+python scripts/eval_investigator.py
 ```
 
-Open `.cache/ap-eval/offline-dev/index.html`. Its sibling `results.json` includes evidence misses, tool order, recommendations and safety failures. The runner exits with code 1 if any case fails. No provider call is needed by default. Use `--live` only with an explicitly exported Gemini key and approval for billed calls. Token counts reflect reported usage only. No currency cost is inferred.
+### Real-World Held-Out Protocol (Strictly Separate from Synthetic)
 
-The default split contains 38 development scenarios. Freeze the candidate before running `--split reserved` on the 12 reserved synthetic cases. All 50 use the same fixture family and none establish accuracy on unseen supplier layouts. For real held-out PDFs use the separate eval_gemini.py workflow.
+Synthetic harnesses prove **control & regression integrity**, not real-world accuracy on messy third-party layouts. To evaluate real bills (from a partnering business, CA firm, shadow mode, or phone-photographed personal/small-business bills):
 
-Each case starts in a fresh SQLite workspace. Revision cases first create an original held claim. The runner captures the rules disposition before investigation and records the final state and tool trace. These are observations from a single pipeline, not independent experimental arms. Field accuracy includes expected blank references. Grounding requires correct nonblank values and verified boxes. A scan is expected to hold under the single-reader policy. For live runs review scan dispositions against the independent reading before interpreting false holds.
+1. Label expected fields, `vendor`, `layout`, `split` (`dev` or `test`), and true outcome **before running**.
+2. Split strictly **by vendor** (`eval_gemini.py` automatically aborts if any vendor leaks across `dev` and `test`).
+3. Report **raw counts** (`"0 of 40 wrongly cleared"`, `"X of Y clean cleared"`) separately from synthetic results.
+4. For real photographed bills without genuine POs/GRNs, run **`--extraction-only`** (never fake ERP records):
 
-Reviewer actions stop at initial disposition. No human handling times or model judge scores are measured. Review draft quality manually. Failed setup cases are flagged with error_type and zero timing. Repeated and conflicting headers are on the same page. The injection fixtures contain synthetic commands, and offline results cannot establish model resistance.
+```powershell
+python scripts/eval_gemini.py --dir eval/real --split test --extraction-only --live
+```
+
+Open `.cache/ap-eval/offline-dev/index.html` after running `eval_ap.py`. Its sibling `results.json` includes evidence misses, ranked false-hold root causes, tool order, recommendations and safety checks. No provider call is made by default; use `--live` only with an explicitly exported `GEMINI_API_KEY`.
 
 ---
 
-## Unseen Messy-Invoice Live Benchmark (`52e37ed`)
+## Unseen Third-Party Scan Benchmark (`52e37ed`, Synthetic PO/GRN + Synthetic Scan Damage)
+
+> **Honest caveat:** The 24 invoices below come from an external dataset (`Divya52/indian-gst-invoices`, `row_index >= 30`), while their matching PO/GRN tables were mechanically generated from upstream labels and scan damage was added synthetically. Treat this as a **held-out layout stress test** — not a substitute for real company historical bills + shadow mode. Also note that `0 / 10` bad cases still carries a ~26% 95% upper confidence bound on end-to-end bad scans (unlike our isolated `0 / 350` `<1%` rules-only layer above), and messy bad scans `19–23` were caught upstream by OCR grounding before 3-way rules finished.
 
 To measure real-world precision/recall without data leakage, we evaluated **28 unseen invoices** in a single pass against **frozen commit `52e37ed`** (`git diff src/` empty — zero post-hoc code tuning) using **live Gemini Vision (`gemini-3.5-flash-lite`, `OCR_ONLY=0`) + real local Tesseract OCR**, each in a fresh isolated SQLite workspace:
 

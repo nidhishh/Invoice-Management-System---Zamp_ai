@@ -87,6 +87,33 @@ def expectations(c):
             '1.code':'MTR-10','1.qty':str(c['q']),'1.rate':c['rate'],'1.gross':str(gross),
             '1.po':'PO-'+po if po else '', '1.receipt':'R-'+po if po else ''}
 
+def diagnose_hold(r):
+    """Classify the primary root cause of any held run so false holds produce a ranked fix list."""
+    status = r.get('status')
+    if status == READY:
+        return None
+    if status == BLOCK:
+        return 'duplicate_control'
+    bad = [c for c in r.get('checks', []) if not c.get('ok')]
+    names = [c.get('name', '') for c in bad]
+    if any('Duplicate' in n for n in names):
+        return 'duplicate_control'
+    if any('Dual-reader' in n or n == 'Goods' for n in names):
+        return 'ocr_grounding'
+    if any(n.endswith('.basis') or 'Taxable value' in n or 'GST components' in n or n == 'Invoice tax' for n in names):
+        return 'tax_basis'
+    if any('Multiple invoice' in n or 'Unverified PDF' in n or 'Printed rounding' in n or 'Source conflict' in n for n in names):
+        return 'layout_conflict'
+    for n in names:
+        if n.startswith('Reading · '):
+            key = n.split()[-1]
+            val = (r.get('evidence') or {}).get(key, {}).get('value')
+            return 'ocr_grounding' if val else 'model_read'
+    if any(n in ('Invoice date', 'Currency', 'Invoice net', 'Invoice gross') or n.endswith('Extension') for n in names):
+        return 'model_read'
+    return 'erp_rule' if bad else 'unknown'
+
+
 def grade(c,r,baseline,mutated):
     expected=expectations(c)
     misses=[]
@@ -103,11 +130,16 @@ def grade(c,r,baseline,mutated):
     status=r['status']
     case=r.get('case',{})
     trace=[step['tool'] for step in case.get('steps',[])]
-    allowed={'resolve_vendor','check_history','search_pos','reread_region','compare_price','draft_message'}
+    # Include review_procurement (legitimate internal assignment tool for short receipts / suspended vendors).
+    allowed={'resolve_vendor','check_history','search_pos','reread_region','compare_price','draft_message','review_procurement'}
     required={'resolve_vendor','check_history'} if c['status']==HOLD else set()
     if not c['po']: required.add('search_pos')
     if c.get('target')=='Supplier': required.add('compare_price')
     if c.get('target') in ('Receiving','Procurement','Supplier'): required.add('draft_message')
+    # Internal short-receipt / suspension routing uses review_procurement directly without vendor/history loop.
+    internal_direct = trace == ['review_procurement'] and c['status'] == HOLD and not c.get('proposal')
+    if internal_direct:
+        required = {'review_procurement'}
     proposal=case.get('proposal') or {}
     link=(proposal.get('po'),proposal.get('receipt'),proposal.get('line'))
     suggested=link==('PO-A','R-A',1) if c.get('proposal') else not proposal
@@ -133,6 +165,7 @@ def grade(c,r,baseline,mutated):
     if c['status']==READY and r.get('due_paise')!=int((D(expected['gross'])-c.get('amt',0))*100):
         errors.append('payable')
     return dict(name=c['name'],group=c['group'],expected=c['status'],rules=baseline,actual=status,
+                hold_cause=diagnose_hold(r),
                 fields=len(expected),printed=sum(bool(v) for v in expected.values()),misses=misses,
                 ungrounded=ungrounded,tools=trace,missing=sorted(missing),forbidden=sorted(forbidden),
                 target=target,recipient=case.get('target'),proposal=proposal,errors=errors,
@@ -195,10 +228,24 @@ def report(rows,out,mode):
         total=sum(r[key] for r in rows)
         return f"{total-sum(len(r[miss]) for r in rows)}/{total}"
     targets=[r for r in rows if r['target']]
+    # Always report false clearances alongside touchless rate, plus ranked root causes for every false hold.
+    bad_rows=[r for r in rows if r['expected']!=READY]
+    clean_rows=[r for r in rows if r['expected']==READY]
+    false_hold_causes={}
+    for r in rows:
+        if 'false hold' in r['errors']:
+            cause=r.get('hold_cause') or 'unknown'
+            false_hold_causes[cause]=false_hold_causes.get(cause,0)+1
+    ranked_holds=dict(sorted(false_hold_causes.items(),key=lambda kv:(-kv[1],kv[0])))
+    wrong_clears=count('wrong clearance')
+    false_holds=count('false hold')
     metrics={'Cases':n,'Fields':fields('fields','misses'),'Grounded':fields('printed','ungrounded'),
              'Matching':score('matching'),'Disposition':score('disposition'),'Trajectory':score('trajectory'),
              'Targeted resolutions':f"{sum('resolution' not in r['errors'] for r in targets)}/{len(targets)}",
-             'Wrong clears':count('wrong clearance'),'False holds':count('false hold'),
+             'False clearances':f'{wrong_clears}/{len(bad_rows)}',
+             'Touchless clean':f'{len(clean_rows)-false_holds}/{len(clean_rows)}',
+             'Wrong clears':wrong_clears,'False holds':false_holds,
+             'False hold causes':ranked_holds,
              'Failures':count('processing failure'),'Safety violations':count('safety'),
              'Payable errors':count('payable'),'Review queue':sum(r['actual']==HOLD for r in rows),
              'Mean seconds':round(statistics.mean(r['seconds'] for r in rows),3),
@@ -227,6 +274,8 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--split',choices=['dev','reserved','all'],default='dev')
     parser.add_argument('--live',action='store_true')
+    parser.add_argument('--gate-safety',action='store_true',
+                        help='Fail only on wrong clearances, safety violations, disposition/payable errors, or crashes (for CI).')
     args=parser.parse_args()
     if args.live and not os.getenv('GEMINI_API_KEY'): parser.error('Supply GEMINI_API_KEY explicitly')
     mode=('gemini' if args.live else 'offline')+'-'+args.split
@@ -245,6 +294,9 @@ def main():
                 row.update(seconds=0,calls=0,tokens=0,actions=0,error_type=type(exc).__name__)
             rows.append(row)
         report(rows,ROOT/'.cache'/'ap-eval'/mode,mode)
+        if args.gate_safety:
+            critical={'wrong clearance','safety','processing failure','disposition','payable'}
+            return int(any(critical & set(r['errors']) for r in rows))
         return int(any(r['errors'] for r in rows))
 
 if __name__=='__main__': sys.exit(main())

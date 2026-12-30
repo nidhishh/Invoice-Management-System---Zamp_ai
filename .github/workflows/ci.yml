@@ -28,3 +28,15 @@ jobs:
           AP_TESTING: "1"
           PYTHONPATH: "src"
         run: python -m unittest discover -s tests -v
+
+      # Gate every push on stage-isolated AP evaluations (fails on any wrong clearance,
+      # safety violation, boundary bug, sheet decision flip, or investigator regression).
+      - name: Run staged offline AP evaluations
+        env:
+          AP_TESTING: "1"
+          PYTHONPATH: "src"
+        run: |
+          python scripts/eval_ap.py --gate-safety
+          python scripts/eval_rules.py
+          python scripts/eval_sheets.py
+          python scripts/eval_investigator.py
