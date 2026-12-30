@@ -26,7 +26,11 @@ def render(raw,page,scale=1.6,fmt="PNG",quality=88):
         doc=pdfium.PdfDocument(raw)
         try:
             p=doc[page]
-            if max(p.get_size())*scale>3600: raise ValueError("Oversize page")
+            # Clamp scale safely for high-DPI phone-photo PDFs while keeping explicit oversize protection on huge vectors.
+            max_dim=max(p.get_size())
+            if max_dim*scale>3600:
+                if max_dim>3600: raise ValueError("Oversize page")
+                scale=3400/max_dim
             buf=io.BytesIO()
             img=p.render(scale=scale).to_pil()
             # Compact JPEG mode shrinks Gemini vision payloads ~8x for fast extraction; PNG stays default for the PDF viewer.
@@ -689,113 +693,365 @@ def verify(result,rows):
     if not rows: other.append("No independent text available. Check the scan and OCR installation.")
     return dict(evidence=evidence,components=other,count=len(lines))
 
-def scan_anchor_text(raw,page=0,deadline=None):
-    """Run one fast (~1.1s) full-page grayscale --psm 6 OCR pass in parallel with Gemini to verify 5 core anchors."""
-    from PIL import Image, ImageOps
-    tess=find_tesseract()
-    if not tess: return ''
-    left=(deadline-time.monotonic()) if deadline else 15
-    if left<=0.5: return ''
-    try:
-        img_bytes=render(raw,page,scale=1.6,fmt='PNG')
-        img=ImageOps.autocontrast(Image.open(io.BytesIO(img_bytes)).convert('L'),cutoff=1)
-        buf=io.BytesIO()
-        img.save(buf,format='PNG')
-        out=subprocess.run([tess,'stdin','stdout','--psm','6'],input=buf.getvalue(),capture_output=True,
-                           timeout=min(12,max(0.5,left)),check=True)
-        return out.stdout.decode(errors='replace')
-    except (OSError,subprocess.SubprocessError,ValueError):
-        return ''
+_GSTIN_CHARS='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+_GLYPH_EQUIV={('0','O'),('O','0'),('1','I'),('I','1'),('1','L'),('L','1'),
+              ('2','Z'),('Z','2'),('5','S'),('S','5'),('8','B'),('B','8')}
 
-# Backwards-compatible alias for earlier callers.
+def valid_gstin_checksum(value):
+    """Validate an Indian 15-character GSTIN using the official ISO 7064 Mod-36 check digit."""
+    g=str(value or '').strip().upper()
+    if len(g)!=15 or any(c not in _GSTIN_CHARS for c in g): return False
+    total=0
+    for idx,ch in enumerate(g[:14]):
+        prod=_GSTIN_CHARS.index(ch)*(1 if idx%2==0 else 2)
+        total+=(prod//36)+(prod%36)
+    return _GSTIN_CHARS[(36-(total%36))%36]==g[14]
+
+def scan_ocr_pages(raw,count,deadline=None):
+    """Unconditionally run deskewed --psm 6 TSV OCR on every page (1..count) to produce word-boxed rows."""
+    import csv
+    from PIL import Image
+    tess=find_tesseract()
+    if not tess: return dict(rows=[],clean_pages={})
+    rows=[]
+    clean_pages={}
+    for idx in range(count):
+        left=(deadline-time.monotonic()) if deadline else 25
+        if left<=0.5: break
+        try:
+            img_bytes=render(raw,idx,scale=2.4,fmt='PNG')
+            clean,_angle=preprocess_scan(img_bytes)
+            clean_pages[idx+1]=clean
+            width,height=Image.open(io.BytesIO(clean)).size
+            out=subprocess.run([tess,'stdin','stdout','--psm','6','tsv'],input=clean,capture_output=True,
+                               timeout=min(18,max(0.5,left)),check=True)
+            words=[]
+            for w in csv.DictReader(io.StringIO(out.stdout.decode(errors='replace')),delimiter='\t',quoting=csv.QUOTE_NONE):
+                txt=(w.get('text') or '').strip()
+                if txt:
+                    x,y,a,b=[int(w[t]) for t in ('left','top','width','height')]
+                    words.append((txt,[x/width,y/height,(x+a)/width,(y+b)/height]))
+            groups=[]
+            for text,box in sorted(words,key=lambda w:mid(w[1],1)):
+                if not groups or abs(mid(box,1)-mid(groups[-1][0][1],1))>0.011:
+                    groups.append([])
+                groups[-1].append((text,box))
+            for cells in groups:
+                cells.sort(key=lambda w:w[1][0])
+                rows.append((idx+1,' '.join(t for t,_ in cells),cells))
+        except (OSError,subprocess.SubprocessError,ValueError):
+            continue
+    return dict(rows=rows,clean_pages=clean_pages)
+
+def scan_anchor_text(raw,page=0,deadline=None):
+    """Compatibility helper returning plain OCR text for a single scanned page."""
+    bundle=scan_ocr_pages(raw,page+1,deadline=deadline)
+    return '\n'.join(text for pg,text,_ in bundle['rows'] if pg==page+1)
+
 header_text=scan_anchor_text
 
-def verify_scan_anchors(evidence,text):
-    """Fail-closed independent OCR confirmation of 5 non-cheatable scan anchors: invoice #, date, supplier, subtotal, grand total."""
+def detect_scan_columns(cells):
+    """Detect column X-centers on a table header row (including serial #, SKU/HSN, PO, GRN, Qty, Rate, Taxable/Gross, GST%)."""
+    if any(re.search(r'\d',t) for t,_ in cells): return {}
+    mapping={
+        '#':'serial','sr':'serial','sr.no':'serial','s.no':'serial','sl':'serial','sl.no':'serial','sno':'serial',
+        'description':'description','particulars':'description','goods':'description',
+        'sku':'code','hsn':'code','sac':'code','hsn/sac':'code','hsn/isac':'code','code':'code','item':'code',
+        'po':'po','p.o':'po','order':'po',
+        'grn':'receipt','receipt':'receipt','dc':'receipt','delivery':'receipt',
+        'unit':'unit','uom':'unit',
+        'qty':'qty','qtty':'qty','quantity':'qty','units':'qty',
+        'rate':'rate','price':'rate',
+        'basis':'basis',
+        'gst':'percent','gst%':'percent','gsts':'percent','tax%':'percent',
+        'cgst':'cgst_col','cgst%':'cgst_col','sgst':'sgst_col','sgst%':'sgst_col',
+        'utgst':'sgst_col','utgst%':'sgst_col','igst':'igst_col','igst%':'igst_col',
+        'taxable':'taxable_col','gross':'gross_col','amount':'gross_col','total':'gross_col',
+    }
+    centers={}
+    for j,(text,box) in enumerate(cells):
+        name=text.strip(' .|:;,-_‘’"\'`').lower()
+        col=mapping.get(name)
+        if not col: continue
+        # Keep 'item' as code only when 'description' is also present; merge 'GST' + '%' into one center.
+        if col=='code' and name=='item' and 'code' in centers: continue
+        cx=mid(box)
+        if col=='percent' and j+1<len(cells) and cells[j+1][0].strip()=='%':
+            cx=(box[0]+cells[j+1][1][2])/2
+        centers.setdefault(col,cx)
+    # Resolve primary line-amount column: prefer Taxable on GST-split tables when no explicit Gross/Total column exists.
+    if 'taxable_col' in centers and 'gross_col' not in centers:
+        centers['gross']=centers.pop('taxable_col')
+    elif 'gross_col' in centers:
+        centers['gross']=centers.pop('gross_col')
+        centers.pop('taxable_col',None)
+    core_hits=sum(k in centers for k in ('code','description','qty','rate','gross','unit'))
+    if len(centers)>=3 and core_hits>=2:
+        return centers
+    return {}
+
+def extract_header_refs(rows,first_table_idx):
+    """Extract unique, explicitly labelled header-level PO and GRN/DC references printed above the goods table."""
+    po_re=re.compile(r'\b(?:(?:P\.?\s*O\.?|Purchase\s+Order)\s*(?:No\.?|Number|#|Ref\.?)\s*[:#-]?\s*|(?:P\.?\s*O\.?|Purchase\s+Order)\s*[:#-]+\s*)([A-Z0-9][A-Z0-9./-]{1,30})(?![A-Z0-9])',re.I)
+    grn_re=re.compile(r'\b(?:(?:G\.?\s*R\.?\s*N\.?|Goods\s+Receipt|Receipt|D\.?\s*C\.?|Delivery\s+(?:Challan|Note))\s*(?:No\.?|Number|#|Ref\.?)\s*[:#-]?\s*|(?:G\.?\s*R\.?\s*N\.?|Goods\s+Receipt|Receipt|D\.?\s*C\.?|Delivery\s+(?:Challan|Note))\s*[:#-]+\s*)([A-Z0-9][A-Z0-9./-]{1,30})(?![A-Z0-9])',re.I)
+    pos,grns=set(),set()
+    # Accept references with digits OR explicit separators like PO-B / R-B while rejecting generic words like Date/Nil.
+    skip={'no','number','date','ref','nil','na','none','po','grn','dc','order','receipt'}
+    def valid_ref(val):
+        clean=val.strip(' .,:;')
+        alnum=re.sub(r'[^A-Z0-9]','',clean.upper())
+        return len(alnum)>=2 and clean.lower() not in skip and (any(c.isdigit() for c in clean) or '-' in clean or '/' in clean)
+    for idx,(pg,text,cells) in enumerate(rows):
+        if first_table_idx is not None and idx>=first_table_idx: break
+        if first_table_idx is None and (pg!=1 or (cells and mid(cells[0][1],1)>0.48)): continue
+        for m in po_re.finditer(text):
+            val=m.group(1).strip(' .,:;')
+            if valid_ref(val): pos.add(re.sub(r'[^A-Z0-9]','',val.upper()))
+        for m in grn_re.finditer(text):
+            val=m.group(1).strip(' .,:;')
+            if valid_ref(val): grns.add(re.sub(r'[^A-Z0-9]','',val.upper()))
+    # Only allow header inheritance when exactly one unique PO or GRN reference is printed.
+    return (next(iter(pos)) if len(pos)==1 else None),(next(iter(grns)) if len(grns)==1 else None)
+
+def _id_in_text(val,raw_text,known_pool=()):
+    """Match an ID/GSTIN verbatim in OCR text, or allow <=2 glyph confusions ONLY with Mod-36 checksum + unique ERP match."""
+    clean=str(val or '').strip().upper()
+    if not clean or not raw_text.strip(): return False
+    chunks=re.findall(r'[A-Z0-9]+',clean)
+    if not chunks: return False
+    pat=r'(?<![A-Z0-9])'+r'[\s\-/.:]*'.join(map(re.escape,chunks))+r'(?![A-Z0-9])'
+    if re.search(pat,raw_text.upper()): return True
+    # Strict GSTIN fuzziness guard: requires valid Mod-36 checksum AND unique match in workspace registry.
+    if len(clean)==15 and valid_gstin_checksum(clean):
+        pool=[str(x).strip().upper() for x in (known_pool or ())]
+        if pool.count(clean)!=1: return False
+        # Normalize currency-glyph OCR speckle (adjacent Y¥/¥Y duplicate and standalone ¥ -> Y) before scanning 15-char OCR tokens.
+        norm_text=re.sub(r'Y¥|¥Y','Y',raw_text.upper()).replace('¥','Y')
+        for tok in re.findall(r'[A-Z0-9]{15}',re.sub(r'[^A-Z0-9\s]','',norm_text)):
+            diffs=[(a,b) for a,b in zip(clean,tok) if a!=b]
+            if len(diffs)<=2 and all((a,b) in _GLYPH_EQUIV for a,b in diffs):
+                return True
+    return False
+
+def _serial_indices(cells,centers):
+    """Identify leading row serial-number cells (# / Sr. No) so they can never prove qty or other numeric fields."""
+    reserved=set()
+    for j,(text,box) in enumerate(cells):
+        clean=text.strip(' .|:;)([]‘’"\'`*')
+        if not re.fullmatch(r'\d{1,3}',clean): continue
+        if 'serial' in centers and min(centers,key=lambda c:abs(centers[c]-mid(box)))=='serial':
+            reserved.add(j)
+        elif j<=1 and mid(box)<0.14 and any(re.search(r'[A-Za-z]{2,}',t) for t,_ in cells[j+1:]):
+            # Ignore a leading row index before description/code even if the table header lacked a '#' column.
+            if j==0 or not re.search(r'[A-Za-z0-9]',cells[0][0]):
+                reserved.add(j)
+    return reserved
+
+def _match_row_field(cells,field,val,centers,used_cells,reserved_serial,*,next_row_text='',code_x=None):
+    """Column-bound, single-use token matching on a single physical OCR row. Returns list of consumed cell indices or None."""
     from zamp_ap.procurement import money
-    raw_text=str(text or '')
-    upper=raw_text.upper()
-    has_ocr=bool(upper.strip())
+    val=str(val or '').strip()
+    if not val: return None
 
-    def mark(field,ok):
-        if not field: return
-        field['verified']=bool(ok)
-        field['source']='OCR + Gemini' if ok else ('Model-read · unconfirmed' if field.get('value') else 'Missing')
+    def col_ok(box,target_col):
+        if target_col not in centers: return True
+        return min(centers,key=lambda c:abs(centers[c]-mid(box)))==target_col
 
-    # 1. Invoice number: exact alphanumeric sequence with word boundaries (blocks INV-99-WRONG and blank pages).
-    inv_field=evidence.get('invoice')
-    if inv_field:
-        chunks=re.findall(r'[A-Z0-9]+',str(inv_field.get('value') or '').upper())
-        matched=False
-        if chunks and has_ocr:
-            pat=r'(?<![A-Z0-9])'+r'[\s\-/.:]*'.join(map(re.escape,chunks))+r'(?![A-Z0-9])'
-            matched=bool(re.search(pat,upper))
-        mark(inv_field,matched)
+    if field in ('code','po','receipt'):
+        chunks=re.findall(r'[A-Z0-9]+',val.upper())
+        if not chunks: return None
+        target=''.join(chunks)
+        for j,(text,box) in enumerate(cells):
+            if j in used_cells or j in reserved_serial: continue
+            if field in centers and not col_ok(box,field): continue
+            # Check single cell and tight 2-token joins (e.g. "PO-" + "B" or "MTR-" + "10").
+            acc=''
+            idxs=[]
+            prev_box=box
+            for k in range(j,min(j+3,len(cells))):
+                if k in used_cells or k in reserved_serial: break
+                t,b=cells[k]
+                if k>j and not -0.005<=b[0]-prev_box[2]<=0.03: break
+                clean_alnum=re.sub(r'[^A-Z0-9]','',t.upper())
+                if not clean_alnum:
+                    if k==j: break
+                    continue
+                acc+=clean_alnum
+                idxs.append(k)
+                prev_box=b
+                if acc==target:
+                    union=[box[0],min(box[1],b[1]),b[2],max(box[3],b[3])]
+                    if field not in centers or col_ok(union,field):
+                        return idxs
+                if not target.startswith(acc): break
+        return None
 
-    # 2. Invoice date: normalized ISO date match against OCR date tokens.
-    date_field=evidence.get('date')
-    if date_field:
-        wanted=_normalize_date(str(date_field.get('value') or ''))
-        matched=False
-        if wanted and has_ocr:
-            parsed=set()
-            for m in re.findall(r'\d{1,4}[-/.]\d{1,2}[-/.]\d{2,4}',raw_text):
-                d=_normalize_date(m)
-                if d: parsed.add(d)
-            for line in raw_text.splitlines():
-                words=[w.strip(',.:;|()[]') for w in line.split() if w.strip(',.:;|()[]')]
-                for i in range(len(words)):
-                    for span in (1,2,3):
-                        if i+span>len(words): continue
-                        d=_normalize_date(' '.join(words[i:i+span]))
-                        if d: parsed.add(d)
-            matched=wanted in parsed
-        mark(date_field,matched)
-
-    # 3. Supplier legal name: core name words (or space-collapsed OCR glue like BHARATSTORES) must appear on the scan.
-    sup_field=evidence.get('supplier')
-    if sup_field:
-        matched=False
-        sup_val=str(sup_field.get('value') or '').strip()
-        if sup_val and has_ocr:
-            stop={'pvt','private','ltd','limited','llp','inc','corp','co','the','and'}
-            all_words=re.findall(r'[a-z0-9]+',sup_val.lower())
-            core=[w for w in all_words if w not in stop] or all_words
-            ocr_words=set(re.findall(r'[a-z0-9]+',raw_text.lower()))
-            ocr_flat=re.sub(r'[^a-z0-9]','',raw_text.lower())
-            matched=bool(core and (all(w in ocr_words for w in core) or ''.join(core) in ocr_flat))
-        mark(sup_field,matched)
-
-    # 4 & 5. Subtotal (net) and Grand Total (gross): exact paisa presence in OCR text (blocks blank pages and fake totals).
-    ocr_paise=set()
-    if has_ocr:
-        for m in re.findall(r'(?<![0-9])(\d{1,3}(?:,\s?\d{2,3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?![0-9])',raw_text):
+    if field=='qty':
+        try: wanted=Decimal(val)
+        except Exception: return None
+        for j,(text,box) in enumerate(cells):
+            if j in used_cells or j in reserved_serial: continue
+            if 'qty' in centers:
+                if not col_ok(box,'qty'): continue
+            elif code_x is not None and mid(box)<=code_x:
+                # Without a detected Qty column header, never match a number to the left of the item code.
+                continue
+            if '%' in text: continue
+            # Strip edge OCR punctuation/dust speckles (e.g. "5°", "8,") before strict numeric validation.
+            clean=text.strip('|[]():;‘’"\'`,°*·•~')
+            if not re.fullmatch(r'\d+(?:,\d{3})*(?:\.\d+)?',clean): continue
             try:
-                ocr_paise.add(money(Decimal(re.sub(r'[,\s]','',m))))
-            except Exception:
-                pass
-    for key in ('net','gross'):
-        fld=evidence.get(key)
-        if not fld: continue
-        matched=False
-        val=str(fld.get('value') or '').strip()
-        if val and ocr_paise:
+                # Normalize decimals so printed "8.00" matches model "8".
+                if Decimal(clean.replace(',',''))==wanted:
+                    return [j]
+            except Exception: continue
+        return None
+
+    if field in ('rate','gross'):
+        try: wanted_paise=money(Decimal(val))
+        except Exception: return None
+        for j,(text,box) in enumerate(cells):
+            if j in used_cells or j in reserved_serial: continue
+            if '%' in text: continue
+            # Strip edge OCR punctuation/dust speckles (e.g. "690.00:", "552.00°") while keeping decimal and comma structure intact.
+            clean_cell=text.strip('|[]():;‘’"\'`°*·•~')
+            stripped=re.sub(r'^(?:INR|USD|₹|\$|Rs\.?)\s*','',clean_cell,flags=re.I)
+            if not clean_cell.endswith(',') and re.fullmatch(r'-?(?:\d+(?:\.\d{1,2})?|\d{1,3}(?:,\s?\d{2,3})*,\s?\d{3}(?:\.\d{1,2})?)',stripped):
+                try:
+                    if money(Decimal(re.sub(r'[,\s]','',stripped)))==wanted_paise:
+                        if col_ok(box,field): return [j]
+                except Exception: pass
+            elif clean_cell.endswith(','):
+                # Reassemble comma-split Indian lakh amounts (e.g. "1,76," + "766.00") consuming all joined cells.
+                parts=[clean_cell]
+                idxs=[j]
+                prev_box=box
+                for k in range(j+1,min(j+4,len(cells))):
+                    if k in used_cells or k in reserved_serial: break
+                    nt,nb=cells[k]
+                    if not -0.005<=nb[0]-prev_box[2]<=0.03: break
+                    part=nt.strip('|[]():;‘’"\'`°*·•~')
+                    parts.append(part)
+                    idxs.append(k)
+                    prev_box=nb
+                    joined=re.sub(r'^(?:INR|USD|₹|\$|Rs\.?)\s*','',''.join(parts),flags=re.I)
+                    if re.fullmatch(r'-?\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d{1,2})?',joined):
+                        union=[box[0],min(box[1],nb[1]),nb[2],max(box[3],nb[3])]
+                        try:
+                            if money(Decimal(joined.replace(',','')))==wanted_paise and col_ok(union,field):
+                                return idxs
+                        except Exception: break
+                    if not part.endswith(','): break
+        return None
+
+    if field=='percent':
+        try: wanted=Decimal(val)
+        except Exception: return None
+        # Pass A: direct single tax rate token (e.g. "18", "18%", "18.0%").
+        for j,(text,box) in enumerate(cells):
+            if j in used_cells or j in reserved_serial: continue
+            if 'percent' in centers:
+                if not col_ok(box,'percent'): continue
+            elif centers:
+                col=min(centers,key=lambda c:abs(centers[c]-mid(box)))
+                if col in ('serial','code','qty','rate','gross','unit','po','receipt'): continue
+            # Strip edge OCR speckles (e.g. "5°" on faded scans) and trailing "%" before Decimal comparison.
+            clean=text.strip('|[]():;‘’"\'`%°*·•~')
+            if not re.fullmatch(r'\d+(?:\.\d+)?',clean): continue
             try:
-                matched=money(Decimal(val)) in ocr_paise
-            except Exception:
-                matched=False
-        mark(fld,matched)
+                if Decimal(clean)==wanted: return [j]
+            except Exception: continue
+        # Pass B: split CGST% + SGST%/UTGST% (e.g. two distinct unused "9%" cells proving "18%").
+        if wanted>0:
+            half=wanted/2
+            split_hits=[]
+            for j,(text,box) in enumerate(cells):
+                if j in used_cells or j in reserved_serial: continue
+                if centers:
+                    col=min(centers,key=lambda c:abs(centers[c]-mid(box)))
+                    if col in ('serial','code','qty','rate','gross','unit','po','receipt'): continue
+                # Strip edge OCR speckles (e.g. "5°" on faded scans) and trailing "%" before Decimal comparison.
+                clean=text.strip('|[]():;‘’"\'`%°*·•~')
+                if not re.fullmatch(r'\d+(?:\.\d+)?',clean): continue
+                try:
+                    if Decimal(clean)==half:
+                        split_hits.append(j)
+                        if len(split_hits)==2: return split_hits
+                except Exception: continue
+        return None
 
-verify_header_fields=verify_scan_anchors
+    if field=='unit':
+        wanted=re.sub(r'[^a-z]','',val.lower())
+        if not wanted: return None
+        for j,(text,box) in enumerate(cells):
+            if j in used_cells or j in reserved_serial: continue
+            if 'unit' in centers and not col_ok(box,'unit'): continue
+            if re.sub(r'[^a-z]','',text.lower())==wanted: return [j]
+        return None
 
-def verify_scan(result,page_count,header_ocr=None):
-    """Structure Gemini readings for Math + ERP verification on scanned PDFs with 5-anchor independent OCR proof."""
+    if field=='basis':
+        wanted=val.lower()
+        if wanted not in ('incl','excl'): return None
+        for j,(text,box) in enumerate(cells):
+            if j in used_cells or j in reserved_serial: continue
+            if 'basis' in centers and not col_ok(box,'basis'): continue
+            clean=re.sub(r'[^a-z]','',text.lower())
+            if clean in (wanted,wanted+'usive'): return [j]
+        return None
+
+    if field=='description':
+        words=[w for w in re.findall(r'[a-z0-9]+',val.lower()) if len(w)>=3]
+        if not words: return None
+        # Check wrapped descriptions across both the matched row and an adjacent non-numeric continuation line.
+        row_words=set(re.findall(r'[a-z0-9]+',(' '.join(t for t,_ in cells)+' '+next_row_text).lower()))
+        hits=sum(1 for w in words if w in row_words)
+        if hits>=max(1,(len(words)+1)//2):
+            return []
+        return None
+    return None
+
+def _ruled_table_cells(clean_png,line_count,deadline=None):
+    """Run one fast (~0.5s) cell-spaced OCR pass on a ruled GST table using line_crops helpers."""
+    from PIL import Image
+    from zamp_ap import line_crops
+    tess=find_tesseract()
+    if not tess or not clean_png or not 1<=line_count<=30: return None
+    left=(deadline-time.monotonic()) if deadline else 12
+    if left<=1.0: return None
+    try:
+        img=Image.open(io.BytesIO(clean_png))
+        hs=line_crops._rules(img,0.4)
+        grid=next((line_crops._grid(img,(a+b)//2,line_count) for a,b in zip(hs,hs[1:])
+                   if line_crops._grid(img,(a+b)//2,line_count)),None)
+        if not grid: return None
+        spaced,stride=line_crops._spaced(img,*grid)
+        return line_crops._ocr(spaced,stride,grid[0],3,tess,time.monotonic()+min(10,left))
+    except (OSError,ValueError,TimeoutError,subprocess.SubprocessError):
+        return None
+
+def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=(),known_buyers=(),deadline=None):
+    """Fail-closed independent OCR grounding for scanned PDFs with column-bound 1-to-1 row checks."""
     from zamp_ap.procurement import money
     head,lines,components=result
     other=list(components)
     evidence={}
-    # Detect Indian GST invoices from 15-char GSTIN or Rs/₹ cues so printed "Rs." normalizes cleanly to "INR".
+    # Normalize rows input (supports structured scan_ocr bundle from scan_ocr_pages or legacy plain-text header_ocr).
+    if scan_ocr and isinstance(scan_ocr,dict):
+        ocr_rows=list(scan_ocr.get('rows',[]))
+        clean_pages=dict(scan_ocr.get('clean_pages',{}))
+    elif header_ocr:
+        ocr_rows=[(1,ln,[(w,[j/max(1,len(ln.split())),0,(j+1)/max(1,len(ln.split())),1])
+                         for j,w in enumerate(ln.split())]) for ln in str(header_ocr).splitlines() if ln.strip()]
+        clean_pages={}
+    else:
+        ocr_rows=[]
+        clean_pages={}
+    raw_text='\n'.join(text for _,text,_ in ocr_rows)
+    upper=raw_text.upper()
+    has_ocr=bool(upper.strip())
     has_gstin=any(re.fullmatch(r'\d{2}[A-Z0-9]{13}',str(head.get(k,('',0,''))[0]).strip(),re.I) for k in ('identity','buyer'))
+
+    # Initialize EVERY header and line field to verified=False (default-deny: no blind trust of model output).
     for prefix,keys,group in [('',headers,head)]+[(f'{i}.',fields,row) for i,row in enumerate(lines,1)]:
         for k in keys:
             v,page,quote=group.get(k,('',0,''))
@@ -804,38 +1060,257 @@ def verify_scan(result,page_count,header_ocr=None):
             if not prefix and k=='currency':
                 if v.casefold() in ('rs','rs.','₹','inr') or (not v and has_gstin):
                     v='INR'
-            # Line items & ERP IDs are proved by exact-paisa accounting math + ERP cross-checks;
-            # verify_scan_anchors() below enforces fail-closed independent OCR proof on invoice, date, supplier, net, and gross.
             evidence[prefix+k]=dict(value=v,page=page or 1,quote=str(quote or ''),box=None,
-                                    verified=bool(v),source='Math + ERP + Gemini' if v else 'Missing')
-    verify_scan_anchors(evidence,header_ocr)
-    # Automatically detect Taxable + GST line tables mathematically (replacing fragile Tesseract column-header OCR).
+                                    verified=False,source='Model-read · unconfirmed' if v else 'Missing')
+
+    def confirm(fld,source='OCR + Gemini'):
+        fld['verified']=True
+        fld['source']=source
+
+    # 1. Independent Header & Totals Grounding.
+    if has_ocr:
+        # Invoice number
+        inv_val=evidence['invoice']['value']
+        inv_chunks=re.findall(r'[A-Z0-9]+',inv_val.upper())
+        if inv_chunks:
+            pat=r'(?<![A-Z0-9])'+r'[\s\-/.:]*'.join(map(re.escape,inv_chunks))+r'(?![A-Z0-9])'
+            if re.search(pat,upper): confirm(evidence['invoice'])
+        # Invoice date
+        wanted_date=_normalize_date(evidence['date']['value'])
+        if wanted_date:
+            parsed=set()
+            for m in re.findall(r'\d{1,4}[-/.]\d{1,2}[-/.]\d{2,4}',raw_text):
+                d=_normalize_date(m)
+                if d: parsed.add(d)
+            for _,text,_ in ocr_rows:
+                words=[w.strip(',.:;|()[]') for w in text.split() if w.strip(',.:;|()[]')]
+                for idx in range(len(words)):
+                    for span in (1,2,3):
+                        if idx+span>len(words): continue
+                        d=_normalize_date(' '.join(words[idx:idx+span]))
+                        if d: parsed.add(d)
+            if wanted_date in parsed: confirm(evidence['date'])
+        # Supplier legal name
+        sup_val=evidence['supplier']['value']
+        if sup_val:
+            stop={'pvt','private','ltd','limited','llp','inc','corp','co','the','and'}
+            all_words=re.findall(r'[a-z0-9]+',sup_val.lower())
+            core=[w for w in all_words if w not in stop] or all_words
+            ocr_words=set(re.findall(r'[a-z0-9]+',raw_text.lower()))
+            ocr_flat=re.sub(r'[^a-z0-9]','',raw_text.lower())
+            if core and (all(w in ocr_words for w in core) or ''.join(core) in ocr_flat):
+                confirm(evidence['supplier'])
+        # Supplier ID (identity) and Buyer ID (buyer) — exact OCR OR Mod-36 checksum + unique vendor/buyer guard.
+        if _id_in_text(evidence['identity']['value'],raw_text,known_vendors):
+            confirm(evidence['identity'])
+        if _id_in_text(evidence['buyer']['value'],raw_text,known_buyers):
+            confirm(evidence['buyer'])
+        # Currency cue on scan
+        cur=evidence['currency']['value'].upper()
+        if cur=='INR' and re.search(r'\b(?:INR|RS\.?|RUPEES|GSTIN|CGST|SGST|IGST)\b|₹',raw_text,re.I):
+            confirm(evidence['currency'])
+        elif cur=='USD' and ('$' in raw_text or re.search(r'\bUSD\b',raw_text,re.I)):
+            confirm(evidence['currency'])
+        elif cur and re.search(r'\b'+re.escape(cur)+r'\b',upper):
+            confirm(evidence['currency'])
+        # Monetary totals (net, gross, and optional tax)
+        ocr_paise=set()
+        for m in re.findall(r'(?<![0-9])(\d{1,3}(?:,\s?\d{2,3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?![0-9])',raw_text):
+            try: ocr_paise.add(money(Decimal(re.sub(r'[,\s]','',m))))
+            except Exception: pass
+        for key in ('net','gross','tax'):
+            val=evidence[key]['value']
+            if val:
+                try:
+                    if money(Decimal(val)) in ocr_paise: confirm(evidence[key])
+                except Exception: pass
+
+    # 2. Detect table columns per page & extract unique explicitly labelled header PO/GRN references.
+    page_centers={}
+    header_row_idxs=set()
+    first_table_idx=None
+    for idx,(pg,text,cells) in enumerate(ocr_rows):
+        c=detect_scan_columns(cells)
+        if c:
+            page_centers.setdefault(pg,c)
+            header_row_idxs.add(idx)
+            if first_table_idx is None: first_table_idx=idx
+    # Carry Page 1's table column layout onto continuation pages if a multi-page scan omits repeated column headings.
+    default_centers=page_centers.get(1,{})
+    unique_header_po,unique_header_receipt=extract_header_refs(ocr_rows,first_table_idx)
+
+    # Identify summary-only rows (Subtotal, Grand Total, CGST/SGST/IGST, Round Off) that must never anchor a goods line.
+    summary_re=re.compile(r'^\s*(?:taxable\s+value|sub\s*total|grand\s+total|invoice\s+total|total\s+due|round[\s-]*off|(?:add\s*:\s*)?(?:c|s|i|ut)gst\b|amount\s+in\s+words)',re.I)
+
+    # Build helper for non-numeric continuation text (wrapped 2-line descriptions).
+    def wrap_text(idx):
+        if idx+1>=len(ocr_rows) or idx+1 in header_row_idxs: return ''
+        pg0=ocr_rows[idx][0]
+        pg1,txt1,cells1=ocr_rows[idx+1]
+        if pg1!=pg0 or summary_re.search(txt1): return ''
+        # Only treat next row as a wrapped description if it contains alphabetic words and no monetary amounts.
+        if re.search(r'[A-Za-z]{3,}',txt1) and not re.search(r'\d+\.\d{2}',txt1):
+            return txt1
+        return ''
+
+    # 3. Strong 1-to-1 Row Anchoring + Single-Use Column-Bound Token Grounding for every goods line.
+    used_rows=set()
+    for i in range(1,len(lines)+1):
+        prefix=f'{i}.'
+        page=evidence[prefix+'code']['page'] or evidence[prefix+'gross']['page'] or 1
+        centers=page_centers.get(page,default_centers)
+        best=None
+        for idx,(pg,text,cells) in enumerate(ocr_rows):
+            if pg!=page or idx in used_rows or idx in header_row_idxs or summary_re.search(text):
+                continue
+            reserved=_serial_indices(cells,centers)
+            wrap=wrap_text(idx)
+            # Evaluate strong anchor requirement: (code OR description) AND (qty OR rate OR gross).
+            probe_used=set()
+            code_hit=_match_row_field(cells,'code',evidence[prefix+'code']['value'],centers,probe_used,reserved)
+            code_x=mid(cells[code_hit[0]][1]) if code_hit else None
+            if code_hit: probe_used.update(code_hit)
+            desc_hit=_match_row_field(cells,'description',evidence[prefix+'description']['value'],centers,probe_used,reserved,next_row_text=wrap)
+            if code_hit is None and desc_hit is None: continue
+            rate_hit=_match_row_field(cells,'rate',evidence[prefix+'rate']['value'],centers,probe_used,reserved)
+            if rate_hit: probe_used.update(rate_hit)
+            gross_hit=_match_row_field(cells,'gross',evidence[prefix+'gross']['value'],centers,probe_used,reserved)
+            if gross_hit: probe_used.update(gross_hit)
+            qty_hit=_match_row_field(cells,'qty',evidence[prefix+'qty']['value'],centers,probe_used,reserved,code_x=code_x)
+            if qty_hit: probe_used.update(qty_hit)
+            if not (qty_hit or rate_hit or gross_hit): continue
+            score=(4 if code_hit else 0)+(2 if desc_hit is not None else 0)+(3 if rate_hit else 0)+(3 if gross_hit else 0)+(2 if qty_hit else 0)
+            if best is None or score>best[0]:
+                best=(score,idx)
+        if best is not None:
+            idx=best[1]
+            used_rows.add(idx)
+            _,text,cells=ocr_rows[idx]
+            reserved=_serial_indices(cells,centers)
+            wrap=wrap_text(idx)
+            used_cells=set()
+            code_x=None
+            # Ground each line field consuming every matched cell index strictly once (1 token -> max 1 field).
+            for fld_name in ('code','po','receipt','unit','basis','rate','gross','qty','percent','description'):
+                fld=evidence[prefix+fld_name]
+                if not fld['value']: continue
+                hit=_match_row_field(cells,fld_name,fld['value'],centers,used_cells,reserved,next_row_text=wrap,code_x=code_x)
+                if hit is not None:
+                    used_cells.update(hit)
+                    if fld_name=='code' and hit: code_x=mid(cells[hit[0]][1])
+                    confirm(fld)
+        # Header-level PO / GRN inheritance: ONLY when exactly one explicitly labelled ref exists above the table.
+        po_fld=evidence[prefix+'po']
+        if po_fld['value'] and not po_fld['verified'] and unique_header_po:
+            if re.sub(r'[^A-Z0-9]','',po_fld['value'].upper())==unique_header_po:
+                confirm(po_fld,'Header OCR + Gemini')
+        rec_fld=evidence[prefix+'receipt']
+        if rec_fld['value'] and not rec_fld['verified'] and unique_header_receipt:
+            if re.sub(r'[^A-Z0-9]','',rec_fld['value'].upper())==unique_header_receipt:
+                confirm(rec_fld,'Header OCR + Gemini')
+
+    # 4. Targeted Ruled-Table Cell Fallback (~0.5s) ONLY when core line fields remain unverified (strict 1-to-1 grid rows).
+    needs_grid=[i for i in range(1,len(lines)+1) if any(
+        evidence[f'{i}.{k}']['value'] and not evidence[f'{i}.{k}']['verified']
+        for k in ('code','qty','rate','gross','po','receipt','unit','percent'))]
+    if needs_grid and clean_pages:
+        grid_cache={}
+        used_grid_rows=set()
+        col_map={'description':'description','hsn/sac':'code','hsn':'code','sku':'code','item':'code',
+                 'qty':'qty','quantity':'qty','unit':'unit','uom':'unit','rate':'rate','price':'rate',
+                 'taxable':'gross','gross':'gross','amount':'gross','gst%':'percent','gst':'percent',
+                 'po':'po','grn':'receipt','receipt':'receipt'}
+        for i in range(1,len(lines)+1):
+            prefix=f'{i}.'
+            pg=evidence[prefix+'code']['page'] or evidence[prefix+'gross']['page'] or 1
+            if pg not in clean_pages: continue
+            if pg not in grid_cache:
+                pg_line_count=sum(1 for j in range(1,len(lines)+1) if (evidence[f'{j}.code']['page'] or evidence[f'{j}.gross']['page'] or 1)==pg)
+                grid_cache[pg]=_ruled_table_cells(clean_pages[pg],pg_line_count,deadline=deadline)
+            grid_rows=grid_cache[pg]
+            if not grid_rows or len(grid_rows)<2: continue
+            col_names=[col_map.get(c.strip(' .|:;‘’"\'`').lower()) for c in grid_rows[0]]
+            # Match every line on this page 1-to-1 to an unused physical grid row so duplicate model lines cannot reuse a row.
+            best_g=None
+            for r_idx,grow in enumerate(grid_rows[1:],1):
+                if (pg,r_idx) in used_grid_rows: continue
+                row_vals={col_names[c_idx]:grow[c_idx].strip() for c_idx in range(min(len(col_names),len(grow))) if col_names[c_idx]}
+                score=0
+                id_hit=num_hit=False
+                for k,cell_txt in row_vals.items():
+                    ev_val=evidence[prefix+k]['value']
+                    if not ev_val or not cell_txt: continue
+                    if k in ('code','po','receipt') and re.sub(r'[^A-Z0-9]','',cell_txt.upper())==re.sub(r'[^A-Z0-9]','',ev_val.upper()):
+                        score+=4; id_hit=id_hit or k=='code'
+                    elif k=='description':
+                        wds=[w for w in re.findall(r'[a-z0-9]+',ev_val.lower()) if len(w)>=3]
+                        cws=set(re.findall(r'[a-z0-9]+',cell_txt.lower()))
+                        if wds and sum(1 for w in wds if w in cws)>=max(1,(len(wds)+1)//2):
+                            score+=2; id_hit=True
+                    elif k in ('rate','gross'):
+                        cleaned=re.sub(r',\s?','',re.sub(r'^(?:INR|USD|₹|\$|Rs\.?)\s*','',cell_txt.strip('|[]():;‘’"\'`'),flags=re.I))
+                        try:
+                            if money(Decimal(cleaned))==money(Decimal(ev_val)): score+=3; num_hit=True
+                        except Exception: pass
+                    elif k in ('qty','percent'):
+                        cleaned=cell_txt.strip('|[]():;‘’"\'`%')
+                        try:
+                            if Decimal(cleaned.replace(',',''))==Decimal(ev_val): score+=2; num_hit=num_hit or k=='qty'
+                        except Exception: pass
+                if id_hit and num_hit and (best_g is None or score>best_g[0]):
+                    best_g=(score,r_idx,row_vals)
+            if best_g is None: continue
+            _,r_idx,row_vals=best_g
+            used_grid_rows.add((pg,r_idx))
+            if i not in needs_grid: continue
+            for k,cell_txt in row_vals.items():
+                fld=evidence[prefix+k]
+                if not fld['value'] or fld['verified'] or not cell_txt: continue
+                ok=False
+                if k in ('code','po','receipt'):
+                    ok=re.sub(r'[^A-Z0-9]','',cell_txt.upper())==re.sub(r'[^A-Z0-9]','',fld['value'].upper())
+                elif k=='unit':
+                    ok=re.sub(r'[^a-z]','',cell_txt.lower())==re.sub(r'[^a-z]','',fld['value'].lower())
+                elif k in ('qty','percent'):
+                    try: ok=Decimal(cell_txt.strip('|[]():;‘’"\'`%').replace(',',''))==Decimal(fld['value'])
+                    except Exception: pass
+                elif k in ('rate','gross'):
+                    cleaned=re.sub(r',\s?','',re.sub(r'^(?:INR|USD|₹|\$|Rs\.?)\s*','',cell_txt.strip('|[]():;‘’"\'`'),flags=re.I))
+                    try: ok=money(Decimal(cleaned))==money(Decimal(fld['value']))
+                    except Exception: pass
+                elif k=='description':
+                    wds=[w for w in re.findall(r'[a-z0-9]+',fld['value'].lower()) if len(w)>=3]
+                    cws=set(re.findall(r'[a-z0-9]+',cell_txt.lower()))
+                    ok=bool(wds and sum(1 for w in wds if w in cws)>=max(1,(len(wds)+1)//2))
+                if ok: confirm(fld,'Ruled cell OCR + Gemini')
+
+    # 5. Detect Taxable + GST line tables ONLY from independently OCR-verified line & header amounts.
     def dec(val):
         try:
             d=Decimal(val)
             return d if d.is_finite() else None
-        except Exception:
-            return None
-    net_val=dec(evidence['net']['value'])
-    gross_val=dec(evidence['gross']['value'])
-    if lines and net_val is not None and gross_val is not None and money(gross_val)>money(net_val):
+        except Exception: return None
+    net_ok=evidence['net']['verified'] and dec(evidence['net']['value']) is not None
+    gross_ok=evidence['gross']['verified'] and dec(evidence['gross']['value']) is not None
+    if lines and net_ok and gross_ok and money(dec(evidence['gross']['value']))>money(dec(evidence['net']['value'])):
+        net_paise=money(dec(evidence['net']['value']))
+        gross_paise=money(dec(evidence['gross']['value']))
         has_incl=any(str(evidence[f'{i}.basis']['value']).strip().lower()=='incl' for i in range(1,len(lines)+1))
-        matched_taxable=0
-        valid_rows=0
-        line_sum=0
+        matched_taxable=valid_rows=line_sum=0
         for i in range(1,len(lines)+1):
+            if not all(evidence[f'{i}.{k}']['verified'] for k in ('qty','rate','gross')): continue
             q,rt,pct,lg=[dec(evidence[f'{i}.{k}']['value']) for k in ('qty','rate','percent','gross')]
             if None in (q,rt,lg) or q<=0 or rt<=0 or lg<=0: continue
             valid_rows+=1
             line_sum+=money(lg)
-            if pct is not None and pct>0 and money(q*rt)==money(lg):
-                matched_taxable+=1
-        # Stamp amount_kind='taxable' only when lines represent pre-tax Qty*Rate values summing closer to Subtotal than Grand Total.
+            if pct is not None and pct>0 and money(q*rt)==money(lg): matched_taxable+=1
         if (not has_incl and valid_rows and matched_taxable*2>=valid_rows
-                and abs(line_sum-money(net_val))<abs(line_sum-money(gross_val))):
+                and abs(line_sum-net_paise)<abs(line_sum-gross_paise)):
             for i in range(1,len(lines)+1):
-                evidence[f'{i}.gross'].update(amount_kind='taxable',line_taxes={})
-    # Account for every page on multi-page scans so omitted pages are always flagged.
+                if evidence[f'{i}.gross']['verified']:
+                    evidence[f'{i}.gross'].update(amount_kind='taxable',line_taxes={})
+
+    # 6. Multi-page coverage check: every scanned page must contribute verified evidence.
     covered={f['page'] for f in evidence.values() if f['verified'] and f['page']}
     missing=set(range(1,page_count+1))-covered
     if missing:

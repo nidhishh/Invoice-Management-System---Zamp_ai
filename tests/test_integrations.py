@@ -388,10 +388,255 @@ class Integration(unittest.TestCase):
             r=self.run_data(review)
             self.assertEqual(r['ocr_source'],'Math + ERP verification')
             self.assertEqual(r['status'],'Ready',r['checks'])
-            # All 5 non-cheatable scan anchors must be independently OCR-confirmed.
-            for anchor in ('invoice','date','supplier','net','gross'):
-                self.assertTrue(r['evidence'][anchor]['verified'],anchor)
-                self.assertEqual(r['evidence'][anchor]['source'],'OCR + Gemini')
+            # Both header fields and every three-way match line field must be independently OCR-confirmed.
+            for field in ('invoice','date','supplier','identity','buyer','net','gross',
+                          '1.code','1.qty','1.rate','1.gross','1.po','1.receipt','1.unit','1.percent'):
+                self.assertTrue(r['evidence'][field]['verified'],field)
+                self.assertEqual(r['evidence'][field]['source'],'OCR + Gemini')
+
+    @staticmethod
+    def _rasterize(draw_pages):
+        """Render synthetic reportlab pages to a lossless PNG-in-PDF raster scan (no text layer) matching samples.scan()."""
+        from reportlab.lib.utils import ImageReader
+        from reportlab.pdfgen.canvas import Canvas
+        vec=io.BytesIO()
+        c=Canvas(vec,pagesize=(595,842),invariant=1)
+        for idx,fn in enumerate(draw_pages):
+            if idx: c.showPage()
+            fn(c)
+        c.save()
+        raw_vec=vec.getvalue()
+        # Embed lossless PNG renders onto A4 pages so Pillow JPEG artifacts never distort synthetic scan typography.
+        out=io.BytesIO()
+        pdf=Canvas(out,pagesize=(595,842),invariant=1)
+        for i in range(len(draw_pages)):
+            if i: pdf.showPage()
+            png=reader.render(raw_vec,i,scale=2.5,fmt='PNG')
+            pdf.drawImage(ImageReader(io.BytesIO(png)),0,0,595,842)
+        pdf.save()
+        return out.getvalue()
+
+    @staticmethod
+    def _mock_model(values,lines,other_components=()):
+        import httpx, json
+        payload=dict(
+            values=[dict(field=k,value=v,page=p,quote=q) for k,(v,p,q) in values.items()],
+            lines=[[dict(field=k,value=v,page=p,quote=q) for k,(v,p,q) in row.items()] for row in lines],
+            other_components=list(other_components),
+        )
+        return httpx.Response(200,request=httpx.Request('POST','https://example.test'),
+            json={'candidates':[{'content':{'parts':[{'text':json.dumps(payload)}]}}]})
+
+    def test_header_only_scan_without_goods_table_cannot_reach_ready(self):
+        """A scan showing supplier, IDs, invoice #, date and totals with NO goods table must be held."""
+        if not reader.find_tesseract(): self.skipTest('Tesseract required')
+        def draw(c):
+            c.setFont('Helvetica-Bold',16); c.drawString(40,780,'Meridian Drives Pvt Ltd')
+            c.setFont('Helvetica',11)
+            c.drawString(40,758,'Supplier ID: SYN-MD01')
+            c.drawString(360,775,'TAX INVOICE')
+            c.drawString(360,755,'Invoice no: INV-46')
+            c.drawString(360,735,'Date: 2026-12-22')
+            c.drawString(360,715,'Currency: INR')
+            c.drawString(40,680,'BILL TO: Arka Mobility Pvt Ltd')
+            c.drawString(40,660,'Buyer ID: B-01')
+            # Deliberately NO goods table at all — only summary totals.
+            c.drawString(340,260,'Subtotal        8,000.00')
+            c.drawString(340,235,'Tax (18%)       1,440.00')
+            c.drawString(340,210,'Invoice total   9,440.00')
+        scan=self._rasterize([draw])
+        ref_pdf=self.path.with_suffix('.pdf')
+        invoice(ref_pdf,'INV-46',[('PO-B','R-B',8)])
+        with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=self.model_response(ref_pdf.read_bytes())):
+            review=self.flow.c.post('/uploads',data=self.flow.form(),files={'files':('header-only.pdf',scan)})
+            r=self.run_data(review)
+            self.assertEqual(r['status'],'Needs review')
+            self.assertNotIn('id="confirm"',review.text)
+            for hdr in ('invoice','date','supplier','net','gross'):
+                self.assertTrue(r['evidence'][hdr]['verified'],hdr)
+            for lf in ('1.code','1.qty','1.rate','1.po','1.receipt'):
+                self.assertFalse(r['evidence'][lf]['verified'],lf)
+            self.assertIn('Model-read',review.text)
+
+    def test_one_row_scan_duplicate_model_line_blocked(self):
+        """A one-row scan where the model returns that same line twice must hold the ungrounded duplicate row."""
+        if not reader.find_tesseract(): self.skipTest('Tesseract required')
+        import httpx, json
+        ref_pdf=self.path.with_suffix('.pdf')
+        invoice(ref_pdf,'INV-46',[('PO-B','R-B',8)])
+        base=self.model_response(ref_pdf.read_bytes()).json()
+        payload=json.loads(base['candidates'][0]['content']['parts'][0]['text'])
+        payload['lines']=[payload['lines'][0],list(payload['lines'][0])]
+        mock_resp=httpx.Response(200,request=httpx.Request('POST','https://example.test'),
+            json={'candidates':[{'content':{'parts':[{'text':json.dumps(payload)}]}}]})
+        with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=mock_resp):
+            review=self.flow.upload('46-scan')
+            r=self.run_data(review)
+            self.assertEqual(r['status'],'Needs review')
+            self.assertTrue(r['evidence']['1.code']['verified'])
+            # Second duplicated line cannot claim the already-consumed single physical row.
+            self.assertFalse(r['evidence']['2.code']['verified'])
+            self.assertFalse(r['evidence']['2.qty']['verified'])
+
+    def test_quantity_cannot_match_serial_number(self):
+        """A serial number '# 1' at the left edge must never verify a hallucinated quantity of 1."""
+        if not reader.find_tesseract(): self.skipTest('Tesseract required')
+        def draw(c):
+            c.setFont('Helvetica-Bold',15); c.drawString(40,780,'Meridian Drives Pvt Ltd')
+            c.setFont('Helvetica',10)
+            c.drawString(40,760,'Supplier ID: SYN-MD01   Buyer ID: B-01')
+            c.drawString(360,760,'Invoice no: INV-46S   Date: 2026-12-22   Currency: INR')
+            c.setFont('Helvetica-Bold',9)
+            cols=[(35,'#'),(65,'SKU'),(130,'Description'),(255,'PO'),(300,'GRN'),(345,'UOM'),(385,'Qty'),(425,'Rate'),(480,'Basis'),(515,'GST%'),(545,'Gross')]
+            for x,lbl in cols: c.drawString(x,680,lbl)
+            c.setFont('Helvetica',9)
+            vals=[(35,'1'),(65,'MTR-10'),(130,'Drive motor'),(255,'PO-B'),(300,'R-B'),(345,'EA'),(385,'8'),(425,'1,180.00'),(480,'incl'),(515,'18%'),(545,'9,440.00')]
+            for x,val in vals: c.drawString(x,655,val)
+            c.drawString(360,560,'Subtotal 8,000.00   Tax 1,440.00   Invoice total 9,440.00')
+        scan=self._rasterize([draw])
+        head={'supplier':('Meridian Drives Pvt Ltd',1,''),'identity':('SYN-MD01',1,''),'buyer':('B-01',1,''),
+              'invoice':('INV-46S',1,''),'date':('2026-12-22',1,''),'currency':('INR',1,''),
+              'net':('8000.00',1,''),'tax':('1440.00',1,''),'gross':('9440.00',1,'')}
+        line={'code':('MTR-10',1,''),'description':('Drive motor',1,''),'unit':('EA',1,''),
+              'po':('PO-B',1,''),'receipt':('R-B',1,''),'qty':('1',1,''),'rate':('1180.00',1,''),
+              'basis':('incl',1,''),'percent':('18',1,''),'gross':('9440.00',1,'')}
+        with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=self._mock_model(head,[line])):
+            review=self.flow.c.post('/uploads',data=self.flow.form(),files={'files':('serial.pdf',scan)})
+            r=self.run_data(review)
+            self.assertEqual(r['status'],'Needs review')
+            self.assertFalse(r['evidence']['1.qty']['verified'])
+
+    def test_header_level_po_inherited_when_unique_and_labelled(self):
+        """Lines inherit a header PO only when exactly one clearly labelled PO is printed above the table."""
+        if not reader.find_tesseract(): self.skipTest('Tesseract required')
+        def make_scan(po_header_line,inv_no='INV-46H'):
+            def draw(c):
+                c.setFont('Helvetica-Bold',15); c.drawString(40,785,'Meridian Drives Pvt Ltd')
+                c.setFont('Helvetica',10)
+                c.drawString(40,765,'Supplier ID: SYN-MD01')
+                c.drawString(40,750,'Buyer ID: B-01')
+                c.drawString(40,732,po_header_line)
+                c.drawString(360,785,'Invoice no: '+inv_no)
+                c.drawString(360,768,'Date: 2026-12-22')
+                c.drawString(360,751,'Currency: INR')
+                c.setFont('Helvetica-Bold',9)
+                for x,lbl in [(40,'SKU'),(110,'Description'),(240,'GRN'),(290,'UOM'),(335,'Qty'),(380,'Rate'),(440,'Basis'),(480,'GST%'),(520,'Gross')]:
+                    c.drawString(x,670,lbl)
+                c.setFont('Helvetica',9)
+                for x,val in [(40,'MTR-10'),(110,'Drive motor'),(240,'R-B'),(290,'EA'),(335,'8'),(380,'1,180.00'),(440,'incl'),(480,'18%'),(520,'9,440.00')]:
+                    c.drawString(x,645,val)
+                c.drawString(360,560,'Subtotal 8,000.00')
+                c.drawString(360,542,'Tax 1,440.00')
+                c.drawString(360,524,'Invoice total 9,440.00')
+            return self._rasterize([draw])
+        head={'supplier':('Meridian Drives Pvt Ltd',1,''),'identity':('SYN-MD01',1,''),'buyer':('B-01',1,''),
+              'invoice':('INV-46H',1,''),'date':('2026-12-22',1,''),'currency':('INR',1,''),
+              'net':('8000.00',1,''),'tax':('1440.00',1,''),'gross':('9440.00',1,'')}
+        line={'code':('MTR-10',1,''),'description':('Drive motor',1,''),'unit':('EA',1,''),
+              'po':('PO-B',1,''),'receipt':('R-B',1,''),'qty':('8',1,''),'rate':('1180.00',1,''),
+              'basis':('incl',1,''),'percent':('18',1,''),'gross':('9440.00',1,'')}
+        # Single labelled PO in header -> inherited cleanly -> Ready.
+        with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=self._mock_model(head,[line])):
+            review=self.flow.c.post('/uploads',data=self.flow.form(),files={'files':('hdr-po.pdf',make_scan('PO No: PO-B','INV-46H'))})
+            r=self.run_data(review)
+            self.assertEqual(r['status'],'Ready',r['checks'])
+            self.assertTrue(r['evidence']['1.po']['verified'])
+            self.assertEqual(r['evidence']['1.po']['source'],'Header OCR + Gemini')
+        # Two labelled POs in header -> ambiguous -> inheritance refused -> Needs review.
+        head2={**head,'invoice':('INV-46H2',1,'')}
+        with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=self._mock_model(head2,[line])):
+            review=self.flow.c.post('/uploads',data=self.flow.form(),files={'files':('hdr-po-2.pdf',make_scan('PO No: PO-A   PO No: PO-B','INV-46H2'))})
+            r=self.run_data(review)
+            self.assertEqual(r['status'],'Needs review')
+            self.assertFalse(r['evidence']['1.po']['verified'])
+
+    def test_split_cgst_sgst_percent_decimal_qty_and_wrapped_description_on_scan(self):
+        """Decimal qty (8.00==8), split CGST 9% + SGST 9% (==18%), and wrapped 2-line descriptions clear cleanly."""
+        if not reader.find_tesseract(): self.skipTest('Tesseract required')
+        def draw(c):
+            c.setFont('Helvetica-Bold',15); c.drawString(40,780,'Meridian Drives Pvt Ltd')
+            c.setFont('Helvetica',10)
+            c.drawString(40,760,'Supplier ID: SYN-MD01   Buyer ID: B-01')
+            c.drawString(360,760,'Invoice no: INV-46C   Date: 2026-12-22   Currency: INR')
+            c.setFont('Helvetica-Bold',9)
+            for x,lbl in [(35,'SKU'),(95,'Description'),(215,'PO'),(260,'GRN'),(305,'UOM'),(345,'Qty'),(395,'Rate'),(455,'CGST%'),(495,'SGST%'),(535,'Taxable')]:
+                c.drawString(x,670,lbl)
+            c.setFont('Helvetica',9)
+            for x,val in [(35,'MTR-10'),(95,'Industrial electric'),(215,'PO-B'),(260,'R-B'),(305,'EA'),(345,'8.00'),(395,'1,000.00'),(455,'9%'),(495,'9%'),(535,'8,000.00')]:
+                c.drawString(x,645,val)
+            # Wrapped second line of description below the goods row.
+            c.drawString(95,630,'drive motor assembly')
+            c.drawString(340,560,'Subtotal 8,000.00')
+            c.drawString(340,542,'CGST 720.00')
+            c.drawString(340,524,'SGST 720.00')
+            c.drawString(340,506,'Invoice total 9,440.00')
+        scan=self._rasterize([draw])
+        head={'supplier':('Meridian Drives Pvt Ltd',1,''),'identity':('SYN-MD01',1,''),'buyer':('B-01',1,''),
+              'invoice':('INV-46C',1,''),'date':('2026-12-22',1,''),'currency':('INR',1,''),
+              'net':('8000.00',1,''),'tax':('',1,''),'gross':('9440.00',1,'')}
+        line={'code':('MTR-10',1,''),'description':('Industrial electric drive motor assembly',1,''),'unit':('EA',1,''),
+              'po':('PO-B',1,''),'receipt':('R-B',1,''),'qty':('8',1,''),'rate':('1000.00',1,''),
+              'basis':('excl',1,''),'percent':('18',1,''),'gross':('8000.00',1,'')}
+        with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=self._mock_model(head,[line],['CGST 720.00','SGST 720.00'])):
+            review=self.flow.c.post('/uploads',data=self.flow.form(),files={'files':('split-cgst.pdf',scan)})
+            r=self.run_data(review)
+            self.assertEqual(r['status'],'Ready',r['checks'])
+            self.assertTrue(r['evidence']['1.qty']['verified'])
+            self.assertTrue(r['evidence']['1.percent']['verified'])
+
+    def test_multipage_scan_checks_every_page(self):
+        """OCR must inspect every page unconditionally: a valid page-2 line passes, while a blank page-2 line holds."""
+        if not reader.find_tesseract(): self.skipTest('Tesseract required')
+        def make_page1(inv_no):
+            def page1(c):
+                c.setFont('Helvetica-Bold',15); c.drawString(40,785,'Meridian Drives Pvt Ltd')
+                c.setFont('Helvetica',10)
+                c.drawString(40,765,'Supplier ID: SYN-MD01')
+                c.drawString(40,748,'Buyer ID: B-01')
+                c.drawString(360,785,'Invoice no: '+inv_no)
+                c.drawString(360,768,'Date: 2026-12-22')
+                c.drawString(360,751,'Currency: INR')
+                c.setFont('Helvetica-Bold',9)
+                for x,lbl in [(35,'SKU'),(95,'Description'),(210,'PO'),(255,'GRN'),(300,'UOM'),(340,'Qty'),(380,'Rate'),(440,'Basis'),(475,'GST%'),(515,'Gross')]:
+                    c.drawString(x,670,lbl)
+                c.setFont('Helvetica',9)
+                for x,val in [(35,'MTR-10'),(95,'Drive motor'),(210,'PO-A'),(255,'R-A'),(300,'EA'),(340,'10'),(380,'1,180.00'),(440,'incl'),(475,'18%'),(515,'11,800.00')]:
+                    c.drawString(x,645,val)
+            return page1
+        def page2_goods(c):
+            c.setFont('Helvetica',9)
+            for x,val in [(35,'MTR-10'),(95,'Drive motor'),(210,'PO-B'),(255,'R-B'),(300,'EA'),(340,'5'),(380,'1,180.00'),(440,'incl'),(475,'18%'),(515,'5,900.00')]:
+                c.drawString(x,740,val)
+            c.drawString(360,620,'Subtotal 15,000.00')
+            c.drawString(360,602,'Tax 2,700.00')
+            c.drawString(360,584,'Invoice total 17,700.00')
+        def page2_blank(c):
+            c.setFont('Helvetica',10)
+            c.drawString(360,620,'Subtotal 15,000.00')
+            c.drawString(360,602,'Tax 2,700.00')
+            c.drawString(360,584,'Invoice total 17,700.00')
+        head={'supplier':('Meridian Drives Pvt Ltd',1,''),'identity':('SYN-MD01',1,''),'buyer':('B-01',1,''),
+              'invoice':('INV-46MP',1,''),'date':('2026-12-22',1,''),'currency':('INR',1,''),
+              'net':('15000.00',2,''),'tax':('2700.00',2,''),'gross':('17700.00',2,'')}
+        line1={'code':('MTR-10',1,''),'description':('Drive motor',1,''),'unit':('EA',1,''),
+               'po':('PO-A',1,''),'receipt':('R-A',1,''),'qty':('10',1,''),'rate':('1180.00',1,''),
+               'basis':('incl',1,''),'percent':('18',1,''),'gross':('11800.00',1,'')}
+        line2={'code':('MTR-10',2,''),'description':('Drive motor',2,''),'unit':('EA',2,''),
+               'po':('PO-B',2,''),'receipt':('R-B',2,''),'qty':('5',2,''),'rate':('1180.00',2,''),
+               'basis':('incl',2,''),'percent':('18',2,''),'gross':('5900.00',2,'')}
+        # Valid 2-page scan -> both pages OCR'd -> Ready.
+        with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=self._mock_model(head,[line1,line2])):
+            review=self.flow.c.post('/uploads',data=self.flow.form(),files={'files':('mp-ok.pdf',self._rasterize([make_page1('INV-46MP'),page2_goods]))})
+            r=self.run_data(review)
+            self.assertEqual(r['status'],'Ready',r['checks'])
+            self.assertTrue(r['evidence']['2.code']['verified'])
+            self.assertTrue(r['evidence']['2.qty']['verified'])
+        # Missing goods line on Page 2 -> held.
+        with patch.dict(os.environ,GEMINI_API_KEY='test',OCR_ONLY='0'),patch('zamp_ap.reader.httpx.post',return_value=self._mock_model({**head,'invoice':('INV-46MP2',1,'')},[line1,line2])):
+            review=self.flow.c.post('/uploads',data=self.flow.form(),files={'files':('mp-blank.pdf',self._rasterize([make_page1('INV-46MP2'),page2_blank]))})
+            r=self.run_data(review)
+            self.assertEqual(r['status'],'Needs review')
+            self.assertFalse(r['evidence']['2.code']['verified'])
 
     def test_blank_white_scan_cannot_reach_ready(self):
         """A blank white scanned PDF must never become Ready even if the model returns exact PO values."""

@@ -191,6 +191,11 @@ def review(state,r,now,advance=None):
         # (whether the model left basis empty or returned 'excl'). Never exempt unverified 'incl'.
         if k.endswith('.basis') and str(f['value'] or '').strip().lower() in ('','excl') and taxable.get(int(k.split('.')[0]),(None,None))[1] is not None:
             continue
+        # On scanned PDFs (math_erp), don't fail solely on a wrapped/noisy description once item code and numeric line fields are verified.
+        if r.get('verification_mode')=='math_erp' and k.endswith('.description'):
+            ln=k.split('.')[0]
+            if all(e.get(f'{ln}.{req}',{}).get('verified') for req in ('code','qty','rate','gross')):
+                continue
         if read(k) is None and not (k.endswith(('.po','.receipt')) and not f['value']):
             check('Reading · '+k,None,f"Verify {f['value'] or 'missing value'} against the PDF")
     # Accept ISO dates as well as common printed formats (e.g., "Aug 31, 2013").

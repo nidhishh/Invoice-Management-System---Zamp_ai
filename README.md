@@ -13,7 +13,7 @@ Mid-size AP teams manually cross-check messy vendor PDFs (digital exports, skewe
 1. **Blind Extraction (Zero PO Leakage):** Gemini Vision (`gemini-3.5-flash-lite`) reads uploaded PDFs in a parallel 4-worker pool without ever seeing purchase orders, rates, or vendor master records.
 2. **Independent Verification (Fail-Closed):**
    - **Digital PDFs:** Grounded word-for-word against the embedded `pdfplumber` PDF text layer.
-   - **Scanned PDFs:** A single fast (~1.1s) full-page OCR pass runs **in parallel** with Gemini (zero added wall latency) to independently verify **5 non-cheatable anchors** (`invoice #`, `date`, `supplier`, `subtotal`, `grand total`). Blank pages, hallucinated invoice numbers, or altered totals fail closed as `Model-read · unconfirmed`.
+   - **Scanned PDFs (Default-Deny, Column-Bound & Row-Grounded):** Every page is OCR'd unconditionally in parallel with Gemini (using word-level bounding boxes, plus a targeted ruled-table cell fallback when needed). Every header field (`supplier`, `GSTIN/ID`, `buyer`, `invoice #`, `date`, `net`, `gross`) and every goods-line field (`code`, `qty`, `rate`, `amount`, `tax %`, `unit`, `PO`, `GRN`) starts unverified (`verified=False`) and must be grounded on a unique physical row via column-bound, single-use token matching (with strict Mod-36 GSTIN checksum + unique vendor/buyer guards, split CGST/SGST% support, and header-level PO/GRN inheritance only when a single clearly labelled reference appears above the table). Blank pages, header-only scans without a goods table, duplicated model rows, serial-number-as-quantity collisions, or altered values fail closed as `Model-read · unconfirmed`.
    - **Accounting Math & ERP 3-Way Match:** Every line must satisfy exact-paisa `Qty × Rate`, split GST (`CGST == SGST` or `IGST`), `±₹1` round-off, ERP vendor/buyer GSTIN match, open PO & GRN capacity, `±2% / ₹2,000` price tolerance, advance balance, and tamper-proof renumbered duplicate checks (grouped by supplier + PO/GRN lines + quantities, ignoring `₹1` total tweaks).
 3. **Autonomous Exception Investigation & Human Approval Gate:**
    - Clean invoices route to **`Ready`** for explicit AP approval (never auto-paid).
@@ -68,9 +68,10 @@ $env:AP_TESTING = '1'; $env:PYTHONPATH = 'src'
 .\.venv\Scripts\python -m unittest discover -s tests -v
 ```
 
-- **Automated coverage:** 138 tests covering 3-way matching, split GST, round-off, advances, competing claims, renumbered duplicates (including `±₹1` tweaks), blank-white-page & hallucinated-ID scan attacks, retries, and Gmail/workbook integrations — **0 false clearances**.
+- **Automated coverage:** 144 tests covering 3-way matching, split GST, round-off, advances, competing claims, renumbered duplicates (including `±₹1` tweaks), blank-white-page, header-only, duplicate-row, serial-number-collision, multi-page, and hallucinated-ID scan attacks, retries, and Gmail/workbook integrations.
+- **Sample scan check (local laptop):** 3 of 3 sample scans cleared (`samples/INV-46-scan.pdf`: ~1.9s OCR; `01_classic_cgst_clean_scan.pdf`: ~2.5s; `02_minimal_igst_faded_scan.pdf`: ~2.0s). On Render's free tier, OCR and the ruled-table fallback pass will be slower and should be measured directly on the deployed service.
 - **Known limits:**
-  - Synthetic benchmarks do not guarantee accuracy on unseen real-world supplier layouts; genuinely illegible or handwritten scans (where OCR anchors or arithmetic fail) intentionally stay in **`Needs Review`** for human verification.
+  - Clearing 3 sample scans does not prove zero false holds on unseen layouts; genuinely illegible, unlabelled, ambiguous, or handwritten scans intentionally stay in **`Needs Review`** for human verification rather than risking a false **`Ready`**.
   - Approval records an audited ledger decision and CSV/JSON ERP export (`Ready for ERP`); no live bank payout or ERP write is performed.
 
 Further docs: [Architecture](docs/technical-architecture.md) · [Evaluation](docs/evaluation.md) · [Operations](docs/operations.md)

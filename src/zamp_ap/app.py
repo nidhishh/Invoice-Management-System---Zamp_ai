@@ -341,7 +341,7 @@ def process(sid,rid,attempt):
         independent_failed=False
         result=None
         raw_rows=[]
-        header_ocr=''
+        scan_ocr=None
         verification_mode='text_layer' if is_digital else 'ocr'
         if ai and is_digital:
             # Digital PDF: run Gemini Vision and fast pdfplumber text extraction (~30ms) concurrently (zero Tesseract).
@@ -363,11 +363,10 @@ def process(sid,rid,attempt):
                 if not raw_rows:
                     outage='Independent PDF reader'
         elif ai and not is_digital:
-            # Scanned/mixed PDF: run one fast (~1.1s) full-page OCR pass in parallel with Gemini (0 ms added latency)
-            # to fail-closed verify 5 anchors (invoice #, date, supplier, subtotal, grand total) without table OCR noise.
+            # Scanned/mixed PDF: unconditionally run deskewed TSV OCR on EVERY page (1..count) in parallel with blind Gemini.
             verification_mode='math_erp'
             with ThreadPoolExecutor(max_workers=1) as pool:
-                hdr_future=pool.submit(reader.scan_anchor_text,raw,0,deadline-10)
+                ocr_future=pool.submit(reader.scan_ocr_pages,raw,count,deadline-10)
                 try:
                     result=reader.model(raw,count,deadline=deadline-10)
                 except (httpx.HTTPError,TimeoutError,OSError,ValueError,KeyError,IndexError) as exc:
@@ -380,11 +379,7 @@ def process(sid,rid,attempt):
                             if is_retryable_error(exc,outage='Gemini'):
                                 schedule_retry(r,'Gemini transient error')
                     return
-                header_ocr=hdr_future.result()
-            # On multi-page scans, include anchor OCR for any extra page where Gemini found a core header/total field.
-            extra_pages={result[0].get(k,('',1,''))[1] for k in ('invoice','date','supplier','net','gross')} - {0,1}
-            for pg in sorted(p for p in extra_pages if 1<p<=count):
-                header_ocr+='\n'+reader.scan_anchor_text(raw,pg-1,deadline-10)
+                scan_ocr=ocr_future.result()
         else:
             # Offline fallback when Gemini is disabled: preserve local text / Tesseract path with single_reader guard.
             raw_rows=reader.independent(raw,deadline=deadline-10)
@@ -408,7 +403,11 @@ def process(sid,rid,attempt):
             single_reader=True
         stage(1,f'{label} · {len(result[1])} goods rows',pages=count,reader=label)
         if verification_mode=='math_erp':
-            fields=reader.verify_scan(result,count,header_ocr=header_ocr)
+            # Fetch workspace vendor/buyer IDs ONLY after blind Gemini extraction, strictly for the GSTIN Mod-36 checksum guard.
+            with workspace(sid) as (s_ref,_):
+                known_vendors=[v['identity_reference'] for v in s_ref['data']['Vendors']]
+                known_buyers=list({p['buyer_id'] for p in s_ref['data']['PO_Lines']})
+            fields=reader.verify_scan(result,count,scan_ocr=scan_ocr,known_vendors=known_vendors,known_buyers=known_buyers,deadline=deadline-3)
         else:
             fields=reader.verify(result,raw_rows)
             # Graceful non-waterfall fallback: only fall back to Math + ERP when the digital text reader succeeded
@@ -419,7 +418,11 @@ def process(sid,rid,attempt):
                 present_core=[k for k in core if ev[k]['value']]
                 verified_core=sum(1 for k in present_core if ev[k]['verified'])
                 if raw_rows and present_core and verified_core==0:
-                    fields=reader.verify_scan(result,count,header_ocr=reader.scan_anchor_text(raw,0,deadline-10))
+                    with workspace(sid) as (s_ref,_):
+                        known_vendors=[v['identity_reference'] for v in s_ref['data']['Vendors']]
+                        known_buyers=list({p['buyer_id'] for p in s_ref['data']['PO_Lines']})
+                    fields=reader.verify_scan(result,count,scan_ocr=reader.scan_ocr_pages(raw,count,deadline-10),
+                                              known_vendors=known_vendors,known_buyers=known_buyers,deadline=deadline-3)
                     verification_mode='math_erp'
                     ocr_source='Math + ERP fallback'
             else:
