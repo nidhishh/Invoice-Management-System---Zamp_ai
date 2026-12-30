@@ -638,6 +638,34 @@ class Integration(unittest.TestCase):
             self.assertEqual(r['status'],'Needs review')
             self.assertFalse(r['evidence']['2.code']['verified'])
 
+    def test_preprocess_preserves_clean_scan_antialiasing_and_basis_guard(self):
+        """High-contrast white scans keep anti-aliased gray edges while faded scans still get contrast-stretched; basis stays strict."""
+        from PIL import Image, ImageDraw
+        # Clean black-on-white scan with anti-aliased gray strokes (~99% white) must not crush gray edge pixels to 0.
+        clean_im=Image.new('L',(600,200),255)
+        draw=ImageDraw.Draw(clean_im)
+        draw.rectangle([20,40,30,60],fill=0)
+        draw.rectangle([31,40,41,60],fill=120)
+        buf=io.BytesIO(); clean_im.save(buf,format='PNG')
+        out_clean,_=reader.preprocess_scan(buf.getvalue())
+        res_clean=Image.open(io.BytesIO(out_clean)).convert('L')
+        self.assertGreater(res_clean.getpixel((35,50)),80)
+        # Faded gray-background scan (paper=210, ink=100) must still be contrast-stretched to near-0 / near-255.
+        faded_im=Image.new('L',(600,200),210)
+        ImageDraw.Draw(faded_im).rectangle([20,40,120,140],fill=100)
+        buf2=io.BytesIO(); faded_im.save(buf2,format='PNG')
+        out_faded,_=reader.preprocess_scan(buf2.getvalue())
+        lo_f,hi_f=Image.open(io.BytesIO(out_faded)).convert('L').getextrema()
+        self.assertLessEqual(lo_f,10)
+        self.assertGreaterEqual(hi_f,245)
+        # Basis OCR guard: rejects "Inc." and opposite basis ("excl"), accepts "inc1" and column-bound "ind".
+        centers={'description':0.2,'basis':0.75}
+        self.assertIsNone(reader._match_row_field([('Acme',[0.1,0,0.2,1]),('Inc.',[0.21,0,0.28,1])],'basis','incl',{},set(),set()))
+        self.assertIsNone(reader._match_row_field([('excl',[0.72,0,0.78,1])],'basis','incl',centers,set(),set()))
+        self.assertIsNone(reader._match_row_field([('Ind.',[0.18,0,0.24,1])],'basis','incl',centers,set(),set()))
+        self.assertEqual(reader._match_row_field([('inc1',[0.72,0,0.78,1])],'basis','incl',centers,set(),set()),[0])
+        self.assertEqual(reader._match_row_field([('ind',[0.72,0,0.78,1])],'basis','incl',centers,set(),set()),[0])
+
     def test_blank_white_scan_cannot_reach_ready(self):
         """A blank white scanned PDF must never become Ready even if the model returns exact PO values."""
         if not reader.find_tesseract(): self.skipTest('Tesseract required')

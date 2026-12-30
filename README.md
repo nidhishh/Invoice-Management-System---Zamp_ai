@@ -68,7 +68,7 @@ $env:AP_TESTING = '1'; $env:PYTHONPATH = 'src'
 .\.venv\Scripts\python -m unittest discover -s tests -v
 ```
 
-- **Automated coverage:** 144 tests covering 3-way matching, split GST, round-off, advances, competing claims, renumbered duplicates (including `±₹1` tweaks), blank-white-page, header-only, duplicate-row, serial-number-collision, multi-page, and hallucinated-ID scan attacks, retries, and Gmail/workbook integrations.
+- **Automated coverage:** 145 tests covering 3-way matching, split GST, round-off, advances, competing claims, renumbered duplicates (including `±₹1` tweaks), blank-white-page, header-only, duplicate-row, serial-number-collision, multi-page, and hallucinated-ID scan attacks, retries, and Gmail/workbook integrations.
 - **Sample scan check (local laptop):** 3 of 3 sample scans cleared (`samples/INV-46-scan.pdf`: ~1.9s OCR; `01_classic_cgst_clean_scan.pdf`: ~2.5s; `02_minimal_igst_faded_scan.pdf`: ~2.0s). On Render's free tier, OCR and the ruled-table fallback pass will be slower and should be measured directly on the deployed service.
 - **Known limits:**
   - Clearing 3 sample scans does not prove zero false holds on unseen layouts; genuinely illegible, unlabelled, ambiguous, or handwritten scans intentionally stay in **`Needs Review`** for human verification rather than risking a false **`Ready`**.

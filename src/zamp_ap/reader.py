@@ -197,7 +197,15 @@ def preprocess_scan(img_bytes):
     """Grayscale, autocontrast, and auto-deskew small tilts (-1.5° to +1.5°) before Tesseract OCR."""
     from PIL import Image, ImageOps
     img=Image.open(io.BytesIO(img_bytes)).convert('L')
-    img=ImageOps.autocontrast(img,cutoff=1)
+    # Preserve crisp anti-aliased ink on already high-contrast black-on-white scans (>=90% pure white & dark ink <=20).
+    # Clipping cutoff=1 on sparse white pages crushes gray glyph edges to solid black (fusing "R-B" / "incl");
+    # faded or paper-grain scans (<90% pure white) still receive autocontrast(cutoff=1) as before.
+    hist=img.histogram()
+    total_px=sum(hist) or 1
+    lo,_=img.getextrema()
+    white_ratio=sum(hist[250:])/total_px
+    if not (white_ratio>=0.90 and lo<=20):
+        img=ImageOps.autocontrast(img,cutoff=1)
     # Downsample for fast projection-variance tilt estimation.
     tw=400
     th=max(1,int(img.height*(tw/img.width)))
@@ -992,11 +1000,19 @@ def _match_row_field(cells,field,val,centers,used_cells,reserved_serial,*,next_r
     if field=='basis':
         wanted=val.lower()
         if wanted not in ('incl','excl'): return None
+        # Allow exact tokens plus 4-char trailing 'l' OCR glyph confusions (inc1/inc|/inci vs exc1/exc|/exci).
+        # Never match 3-char "Inc." or the opposite basis; allow 'cl->d' ligature (ind/exd) ONLY inside an explicit Basis column.
+        stem=wanted[:3]
+        exact_tokens={wanted,wanted+'usive',stem+'1',stem+'|',stem+'i'}
         for j,(text,box) in enumerate(cells):
             if j in used_cells or j in reserved_serial: continue
             if 'basis' in centers and not col_ok(box,'basis'): continue
-            clean=re.sub(r'[^a-z]','',text.lower())
-            if clean in (wanted,wanted+'usive'): return [j]
+            tok=text.strip(' .,:;()[]‘’"\'`~*°').lower()
+            clean=re.sub(r'[^a-z]','',tok)
+            if tok in exact_tokens or clean in (wanted,wanted+'usive'):
+                return [j]
+            if 'basis' in centers and col_ok(box,'basis') and clean==stem[:-1]+'d':
+                return [j]
         return None
 
     if field=='description':
