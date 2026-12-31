@@ -6,11 +6,12 @@ We score each stage of the AP pipeline **independently** so upstream OCR holds n
 
 | Stage | Script | What It Tests | Latest Offline Result |
 |---|---|---|---|
-| **1 · Unit & Attack Suite** | `python -m unittest discover -s tests` | 152 tests covering 3-way math, scan attacks, retries, UI & eval graders | `152 / 152 OK` |
-| **2 · Rules-Only (Zero OCR)** | `python scripts/eval_rules.py` | 410 injected verified cases (`350` bad + `60` clean boundary) across `±2%` / `₹2,000` cap, PO/GRN qty, split GST, `±₹1` round-off, `±₹1` duplicates, advances & unverified fields | **`0 / 350` false clearances (`0.85%` 95% upper bound)** · **`60 / 60` clean boundaries cleared** (`0.32s`) |
-| **3 · Sheet Ingestion Agent** | `python scripts/eval_sheets.py` | Messy multi-tab workbooks, decoy `"Gross Received Qty"` vs `"Accepted Qty"`, strikethrough/cancelled quarantine, Excel prompt injections & downstream AP decision flips | **`5 / 5` workbooks** · **`0 / 10` downstream decision flips** (`--live` tests Gemini Schema Agent) |
-| **4 · Investigator A/B** | `python scripts/eval_investigator.py` | Exact assertions (no LLM judge) on recipient, PO proposal, forbidden tools & latency: offline fixed-order vs `--live` Gemini tool-chooser | **`7 / 7` offline baseline** (`0` forbidden tools, `2.71` mean calls) |
+| **1 · Unit & Attack Suite** | `python -m unittest discover -s tests` | 171 tests covering 3-way math, scan attacks, blind recovery, Data Import preview/unambiguity, UI & eval graders | `171 / 171 OK` |
+| **2 · Rules-Only (Zero OCR)** | `python scripts/eval_rules.py` | 410 injected verified cases (`350` bad + `60` clean boundary) across `±2%` / `₹2,000` cap, PO/GRN qty, split GST, `±₹1` round-off, `±₹1` duplicates, advances & unverified fields | **`0 / 350` false clearances (`0.85%` 95% upper bound)** · **`60 / 60` clean boundaries cleared** (`0.29s`) |
+| **3 · Sheet Ingestion Agent** | `python scripts/eval_sheets.py` | Messy multi-tab workbooks, decoy `"Gross Received Qty"` vs `"Accepted Qty"`, near-miss competing columns (`Unit Rate` vs `Extended Line Total`), strikethrough/cancelled quarantine, `desktop.ini`, Excel prompt injections & downstream AP decision flips | **`6 / 6` workbooks** · **`0 / 12` downstream decision flips** (`--live` tests Gemini Schema Agent) |
+| **4 · Investigator A/B** | `python scripts/eval_investigator.py` | Exact assertions (no LLM judge) on recipient, PO proposal, forbidden tools & latency: offline fixed-order vs `--live` Gemini tool-chooser | **`7 / 7` offline baseline** (`0` forbidden tools, `0.0ms` p50) |
 | **5 · Synthetic End-to-End** | `python scripts/eval_ap.py --gate-safety` | 38 dev (+ 12 `--split reserved`) PDFs with false-hold root-cause attribution (`ocr_grounding`, `model_read`, `tax_basis`, `layout_conflict`, `erp_rule`, `duplicate_control`) | **`0 / 25` false clearances** · **`13 / 13` clean touchless** · **`0` safety violations** |
+| **6 · AP Outcome Gate** | `python scripts/eval_outcomes.py` | 11 end-to-end AP executive outcomes (clean digital/scan, blank-page attack, `0:31` round-off, overcharge, short GRN, ambiguous PO, suspended vendor, unverified exact GSTIN, `±₹1` duplicate) | **`11 / 11 OK`** (`0` false clearances, `0` `"GSTIN differs"` / `"Investigation incomplete"`) |
 
 Run all offline stages locally from the repo root:
 
@@ -21,6 +22,7 @@ python scripts/eval_ap.py --gate-safety
 python scripts/eval_rules.py
 python scripts/eval_sheets.py
 python scripts/eval_investigator.py
+python scripts/eval_outcomes.py
 ```
 
 ### Real-World Held-Out Protocol (Strictly Separate from Synthetic)
