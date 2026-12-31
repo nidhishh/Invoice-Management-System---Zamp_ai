@@ -288,6 +288,50 @@ def scenarios():
         ],
     ))
 
+    # -------------------------------------------------------------------------
+    # Case 6: Tricky Near-Miss Competing Columns (Ordered vs Gross Received vs Accepted,
+    # Unit Rate vs Extended Line Total) + OS junk (desktop.ini)
+    # Asserts exact mapped cell values, not merely that validate() passed!
+    # -------------------------------------------------------------------------
+    wb6 = make_xlsx({
+        'Suppliers': [
+            ['Vendor Code', 'Legal Name', 'GSTIN', 'Status'],
+            ['V1', 'Meridian Drives Pvt Ltd', 'SYN-MD01', 'Approved'],
+        ],
+        'PO Master': [
+            ['PO Number', 'Line #', 'Vendor Code', 'Buyer ID', 'Item Code', 'Description', 'Unit',
+             'Ordered Qty', 'Unit Rate', 'GST %', 'Extended Line Total', 'Currency', 'Version'],
+            ['PO-A', '1', 'V1', 'B-01', 'MTR-10', 'Industrial electric motor', 'EA',
+             '100', '1000', '18', '118000', 'INR', '1'],
+        ],
+        'Dock Receipts': [
+            ['GRN #', 'GRN Line', 'PO Number', 'PO Line', 'Ordered Qty', 'Gross Received Qty',
+             'Rejected Qty', 'Accepted Qty', 'UOM', 'Received Date'],
+            ['R-A', '1', 'PO-A', '1', '100', '95', '15', '80', 'EA', '2026-12-10'],
+        ],
+    })
+    cases.append(dict(
+        name='Near-Miss Competing Columns (Ordered/Gross/Accepted & Rate/Line Total) + desktop.ini',
+        files={
+            'near_miss_ops.xlsx': wb6,
+            'desktop.ini': b'[.ShellClassInfo]',
+        },
+        expect_tables=dict(Vendors=1, PO_Lines=1, Receipts=1),
+        expect_ignored=1,  # desktop.ini filtered cleanly
+        expect_skipped=0,
+        # Explicitly verify mapped cell values so a wrong column that happens to validate can never pass.
+        check_data=lambda d: (
+            d['PO_Lines'][0]['ordered_qty'] == '100'
+            and d['PO_Lines'][0]['net_rate'] == '1000'
+            and d['PO_Lines'][0]['gross_limit'] == '118000'
+            and d['Receipts'][0]['counted_qty'] == '80'
+        ),
+        downstream=[
+            dict(label='85 EA > 80 accepted holds (did not confuse 95 gross or 100 ordered)', kwargs=dict(qty='85'), expected=HOLD),
+            dict(label='80 EA == 80 accepted clears cleanly', kwargs=dict(qty='80'), expected=READY),
+        ],
+    ))
+
     return cases
 
 
@@ -313,7 +357,8 @@ def evaluate(live: bool = False):
             t0 = time.perf_counter()
             errors = []
             try:
-                data, report = sheet_agent.ingest(sc['files'], posted=())
+                # Benchmark Gemini directly when --live is passed; run local-first deterministic path offline.
+                data, report = sheet_agent.ingest(sc['files'], posted=(), prefer_model=live)
             except Exception as exc:
                 results.append(dict(name=sc['name'], passed=False, errors=[f'ingest failed: {exc}'],
                                     downstream_flips=0, seconds=round(time.perf_counter() - t0, 3)))

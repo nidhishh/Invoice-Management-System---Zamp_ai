@@ -639,7 +639,22 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
    ============================================================================= */
 .import-head { margin-bottom: 20px; }
 .import-head h1 { font-size: 30px; line-height: 1.15; }
-.import-head p { color: var(--muted); margin-top: 4px; max-width: 72ch; }
+.import-head p { color: var(--muted); margin-top: 6px; max-width: 74ch; }
+/* Active dataset indicator pill in the Data Import header. */
+.import-active-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-radius: 5px;
+  background: var(--vel-pin);
+  border: 1px solid var(--vel-line-strong);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.import-active-pill b { color: var(--ink); font-weight: 650; }
+.import-active-pill span { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
 
 /* Stage 1: Obsidian Dot-Grid Drop Stage */
 .import-stage {
@@ -697,42 +712,185 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
 }
 .import-form-card {
   background: rgba(22, 27, 36, 0.9);
-  border: 1.5px dashed #3E4A5E;
-  border-radius: 6px;
-  padding: 20px;
-}
-.import-form-card.drag { border-color: var(--obs-brass); background: rgba(30, 37, 50, 0.96); }
-.import-form-card label { display: block; color: var(--obs-ink); font-size: 13px; }
-.import-form-card label b { display: block; margin-bottom: 8px; color: var(--obs-ink); font-weight: 600; }
-.import-form-card input[type="file"] {
-  width: 100%;
-  background: var(--obs-bg);
-  color: var(--obs-ink);
   border: 1px solid var(--obs-line);
-  padding: 10px;
-  border-radius: 5px;
-  font-family: var(--font-mono);
-  font-size: 12px;
+  border-radius: 6px;
+  padding: 16px;
+}
+/* Accessible keyboard-focusable drop zone inside Stage 1. */
+.import-dropzone {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 24px 18px;
+  border: 1.5px dashed #475569;
+  border-radius: 6px;
+  background: var(--obs-bg);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.import-dropzone:hover, .import-dropzone.drag {
+  border-color: var(--obs-brass);
+  background: rgba(30, 37, 50, 0.96);
+}
+.import-dropzone:focus-visible {
+  outline: 2px solid var(--obs-brass);
+  outline-offset: 2px;
+  border-color: var(--obs-brass);
+}
+.import-dropzone strong { font-size: 14px; font-weight: 650; color: var(--obs-ink); }
+.import-drop-sub { font-size: 12px; color: var(--obs-muted); max-width: 44ch; line-height: 1.45; }
+.import-drop-ico {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  background: var(--obs-bar);
+  border: 1px solid var(--obs-line);
+  color: var(--obs-brass);
+  display: grid;
+  place-items: center;
+  margin-bottom: 4px;
+}
+.import-dropzone input[type="file"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 .import-form-card .import-hint {
-  margin-top: 8px;
+  margin-top: 10px;
   color: var(--obs-muted);
   font-size: 12px;
 }
+.import-manual-btn { margin-top: 10px; font-size: 12px; }
 .import-form-card .primary {
-  margin-top: 14px;
+  margin-top: 12px;
   background: var(--obs-brass);
   color: var(--obs-bg);
   border-color: var(--obs-brass);
 }
 .import-form-card .primary:hover { background: #F0BA54; }
 .import-form-card .secondary {
-  margin-top: 14px;
   background: var(--obs-hover);
   color: var(--obs-ink);
   border-color: #3E4A5E;
 }
 .import-form-card .secondary:hover { border-color: var(--obs-brass); }
+
+/* Inline status, error, and dry-run confirmation preview inside Stage 1. */
+.import-status {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 5px;
+  background: var(--obs-bar);
+  border: 1px solid var(--obs-brass);
+  color: var(--obs-ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+.import-error {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 5px;
+  background: #2C1618;
+  border: 1px solid #C84B4B;
+  color: #FFE4E4;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.import-error strong { display: block; color: #FFFFFF; margin-bottom: 4px; }
+.import-error a { color: var(--obs-brass); text-decoration: underline; display: inline-block; margin-top: 6px; font-size: 12px; }
+
+.import-preview {
+  /* Span full width across both columns of .import-drop-bay so multi-sheet previews leave no dead space. */
+  grid-column: 1 / -1;
+  margin-top: 2px;
+  padding: 16px;
+  border-radius: 6px;
+  background: var(--vel-sheet);
+  color: var(--ink);
+  border: 1.5px solid var(--obs-brass);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.import-preview-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.import-preview-head strong { display: block; font-size: 15px; color: var(--ink); }
+.import-preview-head p { margin: 3px 0 0; font-size: 12px; color: var(--ink-2); }
+.import-preview-replace {
+  padding: 8px 11px;
+  border-radius: 4px;
+  background: var(--brass-bg);
+  border: 1px solid var(--brass-line);
+  font-size: 12px;
+  color: var(--ink);
+}
+.import-preview-tables { display: flex; flex-direction: column; gap: 8px; }
+.import-preview-row {
+  padding: 9px 11px;
+  border-radius: 5px;
+  background: var(--vel-pin);
+  border: 1px solid var(--vel-line);
+}
+.import-preview-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.import-preview-row-top b { color: var(--ink); }
+.import-preview-row-top span { font-family: var(--font-mono); font-size: 11px; color: var(--forest); font-weight: 600; }
+.import-preview-chips {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.import-preview-chips span {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: var(--vel-sheet);
+  border: 1px solid var(--vel-line);
+  color: var(--ink-2);
+}
+.import-preview-meta { font-size: 12px; color: var(--muted); }
+.import-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid var(--vel-line);
+}
+.import-preview-actions .btn-confirm-import {
+  padding: 9px 16px;
+  border-radius: 5px;
+  background: var(--forest);
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 650;
+}
+.import-preview-actions .btn-confirm-import:hover { background: #145C42; }
+.import-preview-actions .btn-confirm-import:disabled { opacity: 0.6; cursor: wait; }
+.import-preview-actions .btn-cancel-import {
+  padding: 9px 14px;
+  border-radius: 5px;
+  border: 1px solid var(--vel-line-strong);
+  background: var(--vel-sheet);
+  color: var(--ink-2);
+  font-size: 13px;
+}
 
 /* Target Schema Strip (right column of Stage 1) */
 .schema-guide { display: flex; flex-direction: column; gap: 12px; }

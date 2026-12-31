@@ -23,7 +23,17 @@ TARGETS = tuple(procurement.columns.keys())
 FIELDS = {k: v.split() for k, v in procurement.columns.items()}
 SKIP_TOKENS = {'total', 'grand total', 'subtotal', 'sub total', 'summary'}
 CANCEL_TOKENS = {'cancelled', 'canceled', 'void', 'deleted', 'rejected'}
+# System/OS junk files that frequently ride along inside dropped department folders.
+JUNK_FILES = {'desktop.ini', '.ds_store', 'thumbs.db'}
 DATE_FORMATS = ('%Y-%m-%d', '%d-%b-%y', '%d-%b-%Y', '%d/%m/%Y', '%Y.%m.%d', '%d-%m-%Y', '%d-%m-%y', '%m/%d/%Y')
+
+# Explicit decoy-exclusion keywords so near-miss headers can never cross-wire onto money/quantity fields.
+COL_FORBIDDEN = {
+    ('Receipts', 'counted_qty'): ('gross', 'ordered', 'rejected', 'damaged', 'short', 'billed', 'recd'),
+    ('PO_Lines', 'net_rate'): ('total', 'gross', 'limit', 'amount', 'value', 'line'),
+    ('PO_Lines', 'gross_limit'): ('rate', 'unit price', 'unit cost'),
+    ('PO_Lines', 'ordered_qty'): ('received', 'accepted', 'billed', 'rejected', 'damaged'),
+}
 
 # Deterministic column-header aliases used both as offline fallback and to fill missing optional columns.
 COL_ALIASES = {
@@ -44,7 +54,7 @@ COL_ALIASES = {
         'ordered_qty': ('qty', 'ordered qty', 'qty ordered', 'quantity', 'ordered_qty'),
         'net_rate': ('unit price', 'unit price (inr)', 'net rate', 'rate', 'price', 'unit cost', 'net_rate'),
         'tax_rate': ('gst', 'gst %', 'tax', 'tax %', 'tax rate', 'tax_rate'),
-        'gross_limit': ('po gross', 'total po value', 'gross limit', 'gross', 'po value', 'gross_limit'),
+        'gross_limit': ('po gross', 'total po value', 'gross limit', 'gross', 'po value', 'gross_limit', 'line total', 'extended line total', 'po total'),
         'currency': ('curr', 'currency', 'ccy'),
         'approved_version': ('rev', 'version', 'approved version', 'approved_version'),
     },
@@ -118,9 +128,9 @@ def inspect_files(files: dict[str, bytes]) -> tuple[list[dict], list[dict]]:
     for raw_name, blob in sorted(files.items()):
         base = Path(raw_name).name
         low = base.lower()
-        # Skip Excel lock files and non-spreadsheet files sitting in a messy folder.
-        if base.startswith('~$') or not (low.endswith('.xlsx') or low.endswith('.csv')):
-            ignored_files.append({'file': base, 'tab': '-', 'reason': 'Skipped non-spreadsheet or temp lock file'})
+        # Skip Excel lock files (~$*), OS junk (desktop.ini, .DS_Store, Thumbs.db), dotfiles, and non-spreadsheets.
+        if base.startswith(('~$', '.')) or low in JUNK_FILES or not (low.endswith('.xlsx') or low.endswith('.csv')):
+            ignored_files.append({'file': base, 'tab': '-', 'reason': 'Skipped non-spreadsheet or system/temp file'})
             continue
         if low.endswith('.csv'):
             rows = [[_cell_str(c) for c in r] for r in csv.reader(io.StringIO(blob.decode('utf-8-sig')))]
@@ -148,8 +158,29 @@ def inspect_files(files: dict[str, bytes]) -> tuple[list[dict], list[dict]]:
     return tabs, ignored_files
 
 
+def _is_forbidden(target: str, canon: str, norm_header: str) -> bool:
+    """Reject decoy column headers that share a word with a canonical field (e.g. Gross Received Qty vs Accepted Qty)."""
+    blocked = COL_FORBIDDEN.get((target, canon), ())
+    tokens = set(re.findall(r'[a-z0-9]+', norm_header))
+    return any((b in norm_header) if ' ' in b else (b in tokens) for b in blocked)
+
+
+def _has_mappable_content(tabs: list[dict]) -> bool:
+    """Require at least one tab with a >=3-column header row AND a >=3-column data row before calling Gemini."""
+    for t in tabs:
+        title_low = _norm(t['tab'])
+        file_low = _norm(t['file'])
+        if any(k in title_low or k in file_low for k in ('backup', 'ignore', 'scratch', 'budget', 'party')):
+            continue
+        # Count rows carrying at least 3 non-empty cells (so header-only or 1-cell garbage files stay $0).
+        dense_rows = [r for r in t['rows'] if sum(1 for c in r if str(c).strip()) >= 3]
+        if len(dense_rows) >= 2:
+            return True
+    return False
+
+
 def _heuristic_plan(tabs: list[dict]) -> list[dict]:
-    """Deterministic fallback mapper using tab-name hints and column-header aliases."""
+    """Deterministic local-first mapper requiring exactly one unambiguous match per required field."""
     plan = []
     for t in tabs:
         title_low = _norm(t['tab'])
@@ -159,42 +190,77 @@ def _heuristic_plan(tabs: list[dict]) -> list[dict]:
             plan.append({'file': t['file'], 'tab': t['tab'], 'target': 'ignore', 'header_row': 0,
                          'columns': {}, 'status_col': None, 'reason': 'Unrelated or backup tab'})
             continue
-        best = None
+        candidates = []
         for target in TARGETS:
             aliases = COL_ALIASES[target]
+            required = [f for f in FIELDS[target] if not (target == 'Terms' and f in ('agreed_amount', 'cap'))]
+            best_for_target = None
             # Scan top 10 rows to locate the real header row (skipping merged banners/notes).
             for r_idx, row in enumerate(t['rows'][:10], start=1):
                 norm_row = [_norm(c) for c in row]
                 if sum(1 for c in norm_row if c) < 3:
                     continue
-                mapping, used = {}, set()
+                mapping, ambiguous = {}, {}
                 for canon, names in aliases.items():
-                    hit = next((i for i, h in enumerate(norm_row) if i not in used and h in names), None)
-                    if hit is None:
-                        hit = next((i for i, h in enumerate(norm_row) if i not in used and any(n in h for n in names if len(n) > 3)), None)
-                    if hit is not None:
-                        mapping[canon] = hit
-                        used.add(hit)
-                required = [f for f in FIELDS[target] if not (target == 'Terms' and f in ('agreed_amount', 'cap'))]
-                score = len(mapping) / max(1, len(FIELDS[target]))
-                hint_bonus = 0.25 if any(h in title_low for h in TAB_HINTS[target]) else 0.0
-                if len(mapping) >= max(3, len(required) - 1):
-                    cand = (score + hint_bonus, target, r_idx, mapping, norm_row)
-                    if best is None or cand[0] > best[0]:
-                        best = cand
-        if best is None:
+                    exact_hits = [i for i, h in enumerate(norm_row)
+                                  if h and h in names and not _is_forbidden(target, canon, h)]
+                    if len(exact_hits) == 1:
+                        mapping[canon] = exact_hits[0]
+                    elif len(exact_hits) > 1:
+                        ambiguous[canon] = [row[i] for i in exact_hits]
+                    else:
+                        # Substring fallback is allowed ONLY when no exact hit exists AND strictly one column matches.
+                        sub_hits = [i for i, h in enumerate(norm_row)
+                                    if h and not _is_forbidden(target, canon, h)
+                                    and any(n in h for n in names if len(n) > 3)]
+                        if len(sub_hits) == 1:
+                            mapping[canon] = sub_hits[0]
+                        elif len(sub_hits) > 1:
+                            ambiguous[canon] = [row[i] for i in sub_hits]
+                # Reject any single physical column that matched two different canonical fields on the same row.
+                col_owners = {}
+                for canon, col_i in list(mapping.items()):
+                    col_owners.setdefault(col_i, []).append(canon)
+                for col_i, fields_hit in col_owners.items():
+                    if len(fields_hit) > 1:
+                        for f in fields_hit:
+                            mapping.pop(f, None)
+                            ambiguous[f] = [row[col_i]]
+                matched_count = len(mapping) + len(ambiguous)
+                if matched_count >= max(3, len(required) - 1):
+                    score = (len(mapping) + 0.5 * len(ambiguous)) / max(1, len(FIELDS[target]))
+                    hint_bonus = 0.25 if any(h in title_low for h in TAB_HINTS[target]) else 0.0
+                    cand = (score + hint_bonus, target, r_idx, mapping, ambiguous, required, norm_row)
+                    if best_for_target is None or cand[0] > best_for_target[0]:
+                        best_for_target = cand
+            if best_for_target is not None:
+                candidates.append(best_for_target)
+
+        if not candidates:
             plan.append({'file': t['file'], 'tab': t['tab'], 'target': 'ignore', 'header_row': 0,
                          'columns': {}, 'status_col': None, 'reason': 'No matching AP/procurement columns found'})
-        else:
-            _, target, r_idx, mapping, norm_row = best
-            # Detect any unmapped status/state column (e.g. 'Row Status', 'Order Status', 'PO Status', 'GRN Status')
-            # so cancelled/void rows are quarantined without colliding with mapped canonical columns like Vendors.status.
-            mapped_cols = set(mapping.values())
-            status_col = next((i for i, h in enumerate(norm_row)
-                               if i not in mapped_cols and (h in ('status', 'state') or 'status' in h.split())), None)
-            plan.append({'file': t['file'], 'tab': t['tab'], 'target': target, 'header_row': r_idx,
-                         'columns': mapping, 'status_col': status_col,
-                         'reason': f'Matched {len(mapping)}/{len(FIELDS[target])} {target} columns'})
+            continue
+
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        # Refuse to guess if two different canonical tables tie closely for the same sheet.
+        if len(candidates) > 1 and (candidates[0][0] - candidates[1][0]) < 0.05:
+            raise ValueError(f"Ambiguous sheet '{t['tab']}': could match both {candidates[0][1]} and {candidates[1][1]}")
+
+        _, target, r_idx, mapping, ambiguous, required, norm_row = candidates[0]
+        # Refuse local auto-mapping whenever ANY required field matched multiple competing columns.
+        ambig_req = {f: cols for f, cols in ambiguous.items() if f in required}
+        if ambig_req:
+            detail = '; '.join(f"{f} matched {', '.join(cols)}" for f, cols in sorted(ambig_req.items()))
+            raise ValueError(f"Ambiguous columns in '{t['tab']}' ({target}): {detail}")
+
+        # Detect any unmapped status/state column (e.g. 'Row Status', 'Order Status', 'PO Status', 'GRN Status')
+        # so cancelled/void rows are quarantined without colliding with mapped canonical columns like Vendors.status.
+        mapped_cols = set(mapping.values())
+        status_col = next((i for i, h in enumerate(norm_row)
+                           if i not in mapped_cols and (h in ('status', 'state') or 'status' in h.split())), None)
+        plan.append({'file': t['file'], 'tab': t['tab'], 'target': target, 'header_row': r_idx,
+                     'columns': mapping, 'status_col': status_col,
+                     'reason': f'Matched {len(mapping)}/{len(FIELDS[target])} {target} columns'})
     return plan
 
 
@@ -404,9 +470,9 @@ def _gemini_ready() -> bool:
     return bool(os.getenv('GEMINI_API_KEY')) and os.getenv('OCR_ONLY') != '1' and os.getenv('AP_TESTING') != '1'
 
 
-def ingest(files: dict[str, bytes], posted=()) -> tuple[dict, dict]:
-    """Ingest either clean canonical spreadsheets (fast path) or messy multi-file company directories (agent path)."""
-    # Fast path: preserve exact zero-overhead behavior for canonical templates and existing unit tests.
+def ingest(files: dict[str, bytes], posted=(), *, prefer_model: bool = False) -> tuple[dict, dict]:
+    """Ingest clean templates or messy folders: exact template -> unambiguous local-first ($0) -> Gemini fallback."""
+    # Tier 1: Exact canonical schema fast path ($0, preserves zero-overhead behavior for templates).
     try:
         data = procurement.imported(files, posted)
         advances.remaining({'data': data, 'applied': []}, data)
@@ -432,9 +498,18 @@ def ingest(files: dict[str, bytes], posted=()) -> tuple[dict, dict]:
     if not tabs:
         raise ValueError('No readable .xlsx or .csv sheets found in selection')
 
-    # Try Gemini Schema Agent first (with 1x validation self-correction), falling back to deterministic mapper.
-    if _gemini_ready():
-        error_hint = ''
+    # Tier 2 (Local-first default): try unambiguous deterministic mapping BEFORE calling Gemini ($0, <5ms).
+    local_error = None
+    if not prefer_model:
+        try:
+            plan = _heuristic_plan(tabs)
+            return _apply_and_validate(tabs, plan, posted, ignored_files, 'Deterministic Sheet Mapper')
+        except Exception as exc:
+            local_error = exc
+
+    # Tier 3 (AI fallback): only call Gemini when enabled AND at least one sheet has >=3-col header + data row.
+    if _gemini_ready() and _has_mappable_content(tabs):
+        error_hint = str(local_error) if local_error else ''
         for attempt in range(2):
             try:
                 plan = _gemini_plan(tabs, error_hint)
@@ -443,6 +518,8 @@ def ingest(files: dict[str, bytes], posted=()) -> tuple[dict, dict]:
             except Exception as exc:
                 error_hint = str(exc)
 
-    # Deterministic fallback mapper (works offline and guarantees reproducible results).
-    plan = _heuristic_plan(tabs)
-    return _apply_and_validate(tabs, plan, posted, ignored_files, 'Deterministic Sheet Mapper')
+    # If prefer_model was requested and Gemini failed/was unavailable, fall back to strict deterministic mapping.
+    if prefer_model:
+        plan = _heuristic_plan(tabs)
+        return _apply_and_validate(tabs, plan, posted, ignored_files, 'Deterministic Sheet Mapper')
+    raise local_error

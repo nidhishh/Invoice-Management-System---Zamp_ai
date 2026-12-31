@@ -4,7 +4,7 @@ import hashlib, io, json, os, random, secrets, copy, re
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
 from fastapi import FastAPI, Request, BackgroundTasks, HTTPException, Depends
-from fastapi.responses import RedirectResponse, Response, HTMLResponse
+from fastapi.responses import RedirectResponse, Response, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 from jinja2 import Environment,FileSystemLoader,select_autoescape
@@ -114,6 +114,9 @@ def session(req):
 
 @app.exception_handler(HTTPException)
 def problem(req,exc):
+    # Return structured JSON errors when AJAX fetch callers request application/json; keep HTML for browser navigation.
+    if 'application/json' in req.headers.get('accept','').lower():
+        return JSONResponse({'detail':str(exc.detail)},status_code=exc.status_code)
     from html import escape
     return HTMLResponse(f'<main style="font:18px system-ui;margin:10%">{escape(str(exc.detail))}<p><a href="/">Return to invoice desk</a></p></main>',status_code=exc.status_code)
 
@@ -525,6 +528,52 @@ def google_callback(request:Request,state:str='',code:str=''):
 
 app.post('/google/push')(mailbox_sync.notification)
 
+@app.post('/imports/preview')
+def preview_import(request:Request,f=Depends(forms)):
+    """Read-only dry-run validation of uploaded spreadsheets before replacing workspace procurement records."""
+    sid=session(request)
+    require(f.get('csrf')==request.session['csrf'],'Session expired. Reload before continuing.')
+    files={}
+    for file in f.getlist('files'):
+        require(hasattr(file,'file') and file.filename,'Choose a file')
+        raw=file.file.read(8000001)
+        require(len(raw)<=8000000 and file.filename not in files,'Each file must have a unique name and be under 8 MB')
+        files[file.filename]=raw
+    require(bool(files),'Choose at least one Excel or CSV file')
+    with workspace(sid) as (state,_):
+        require(sid!=sources.CENTRAL or not sources.source_name(),'Manage the connected source instead')
+        posted=copy.deepcopy(state['posted'])
+        applied=copy.deepcopy(state.get('applied',[]))
+        replacing=dict(
+            dataset=state['dataset'],
+            suppliers=len(state['data'].get('Vendors',[])),
+            po_lines=len(state['data'].get('PO_Lines',[])),
+            receipts=len(state['data'].get('Receipts',[])),
+            advances=len(state['data'].get('Advances',[])),
+        )
+    try:
+        # Validate both schema mapping and advance balances in-memory without touching stored workspace state.
+        data,report=sheet_agent.ingest(files,posted)
+        advances.remaining({'data':data,'applied':applied},data)
+    except Exception as ex:
+        raise HTTPException(422,'Validation failed. Check the required columns and sample workbook. '+str(ex)[:200])
+    return JSONResponse({
+        'ok':True,
+        'replacing':replacing,
+        'report':{
+            'engine':report['engine'],
+            'files_scanned':report['files_scanned'],
+            'mapped':[
+                {'file':m['file'],'tab':m['tab'],'target':m['target'],'rows':m['rows'],'column_pairs':m['column_pairs']}
+                for m in report['mapped']
+            ],
+            'skipped_count':len(report['skipped']),
+            'skipped_sample':report['skipped'][:5],
+            'ignored_count':len(report['ignored']),
+            'ignored_sample':report['ignored'][:5],
+        },
+    })
+
 @app.post('/{action}')
 @app.post('/claims/{rid}/{action}')
 def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=Depends(forms)):
@@ -784,8 +833,17 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
         if rid and action not in ('uploads','sample-mail','example-link'):
             s.setdefault('interventions',[]).append(dict(run=rid,claim=s['runs'][rid]['claim'],actor=reviewer,action=action,time=now()))
         refresh(s)
-        url='/' if action=='approve' and f.get('origin')=='queue' else ('/runs/'+rid if rid else '/')
+        # Keep users on /imports after a procurement import so the Last Import Report bench is immediately visible.
+        url='/imports' if action=='imports' and not rid else ('/' if action=='approve' and f.get('origin')=='queue' else ('/runs/'+rid if rid else '/'))
         s['requests'][key]=[sig,url]
+        if action=='imports' and not rid and 'application/json' in request.headers.get('accept','').lower():
+            rep=s.get('import_report') or {}
+            return JSONResponse({
+                'ok':True,'url':url,
+                'mapped':len(rep.get('mapped',[])),
+                'skipped':len(rep.get('skipped',[])),
+                'ignored':len(rep.get('ignored',[])),
+            })
         return redirect(request,url)
 
 

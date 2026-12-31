@@ -6,22 +6,31 @@
 {% if free %}<section class="card pad mt-5"><h2>Available advances</h2>{% for k,v in free.items() %}<p class="mono">{{k}} &middot; {{cash(v)}}</p>{% endfor %}</section>{% endif %}
 </details>
 {% else %}
+{# Friendly AP display names so non-technical users never see raw internal schema identifiers like PO_Lines. #}
+{% set table_labels={'Vendors':'Suppliers','PO_Lines':'Purchase Orders','Receipts':'Goods Receipts','Prior_Approvals':'Prior Approvals','Terms':'Contract Terms','Advances':'Advances'} %}
+{% set engine_labels={'Canonical Importer (exact schema)':'Exact template match','Deterministic Sheet Mapper':'Automatic column match','Gemini Schema Agent':'AI column match','Gemini Schema Agent (self-corrected)':'AI column match (verified)'} %}
 <div class="import-head">
+<div class="row">
 <h1>Data Import</h1>
-<p>Drop clean templates or messy department Excel folders. The Sheet Ingestion Agent maps headers, quarantines cancelled or junk rows, and validates every balance rule before updating your workspace.</p>
+<div class="import-active-pill">
+<b>Active dataset: {{s.dataset}}</b>
+<span>{{s.data.Vendors|length}} suppliers &middot; {{s.data.PO_Lines|length}} purchase orders &middot; {{s.data.Receipts|length}} goods receipts</span>
+</div>
+</div>
+<p>Upload your supplier, purchase order, and receipt spreadsheets. Clean templates and messy department folders both work &mdash; we validate and show a preview before replacing your current records.</p>
 </div>
 
-{# Show AP connections prominently in central/operator workspaces; keep isolated demo connections tucked cleanly below the drop stage. #}
-{% if central or login %}{% include 'connections.html' %}{% endif %}
+{# Show live connections at top ONLY once signed into the central operator workspace; keep visitor sign-in tucked cleanly below the drop bay. #}
+{% if central %}{% include 'connections.html' %}{% endif %}
 
-{# STAGE 1: Obsidian Dot-Grid Drop Stage with Files | Messy Folder mode toggle and Canonical Target Schema strip. #}
-<section class="import-stage" aria-label="Procurement ingestion stage">
+{# STAGE 1: Accessible 2-Step Obsidian Drop Stage (Auto-Validate Preview -> Explicit Confirm & Import). #}
+<section class="import-stage" aria-label="Purchasing spreadsheet import">
 <div class="import-stage-bar">
-<h2>Procurement snapshot</h2>
+<h2>Upload purchasing sheets</h2>
 {% if not linked %}
 <div class="import-mode-switch" role="tablist" aria-label="Select import mode">
 <button type="button" role="tab" aria-selected="true" data-import-mode="files">Excel / CSV Files</button>
-<button type="button" role="tab" aria-selected="false" data-import-mode="folder">Entire Messy Folder</button>
+<button type="button" role="tab" aria-selected="false" data-import-mode="folder">Entire Folder</button>
 </div>
 {% endif %}
 </div>
@@ -30,70 +39,90 @@
 {% if not linked %}
 {# Keep both standard POST /imports forms in DOM so non-JS clients and folder selection both work seamlessly. #}
 <div class="import-form-card" data-import-panel="files">
-<form class="stack" method="post" action="/imports" enctype="multipart/form-data">{{hidden()}}
-<label><b>Upload Excel / CSV files</b><input type="file" required name="files" multiple accept=".xlsx,.csv"></label>
-<p class="import-hint">Drop or choose one or more <span class="mono">.xlsx</span> / <span class="mono">.csv</span> files. Existing approvals carry forward automatically.</p>
-<button class="primary">{{icon('file-up')}} Validate and import files</button></form>
+<form class="stack" method="post" action="/imports" enctype="multipart/form-data" data-import-form="files">{{hidden()}}
+<div class="import-dropzone" tabindex="0" role="button" data-import-dropzone="files" aria-label="Drop Excel or CSV files here, or press Enter to browse" aria-describedby="import-hint-files">
+<span class="import-drop-ico" aria-hidden="true">{{icon('file-up',22)}}</span>
+<strong>Drop Excel or CSV files here, or click to browse</strong>
+<span class="import-drop-sub">Select one or more <span class="mono">.xlsx</span> / <span class="mono">.csv</span> files. Validation runs automatically before anything changes.</span>
+<input type="file" required name="files" multiple accept=".xlsx,.csv" data-import-input="files" tabindex="-1">
+</div>
+<p class="import-hint" id="import-hint-files">Existing invoice approvals carry forward automatically. System/temp files (<span class="mono">~$*</span>, <span class="mono">desktop.ini</span>) are skipped.</p>
+<button class="secondary import-manual-btn" type="submit" data-import-manual>{{icon('file-up')}} Validate &amp; import files</button>
+</form>
 </div>
 <div class="import-form-card" data-import-panel="folder" hidden>
-<form class="stack" method="post" action="/imports" enctype="multipart/form-data">{{hidden()}}
-<label><b>Scan a messy company folder</b><input type="file" required name="files" webkitdirectory directory multiple></label>
-<p class="import-hint">Select an entire directory. Temp locks (<span class="mono">~$*</span>), unrelated finance sheets, totals, and cancelled rows are quarantined visibly.</p>
-<button class="primary">{{icon('files')}} Scan messy folder &amp; import</button></form>
+<form class="stack" method="post" action="/imports" enctype="multipart/form-data" data-import-form="folder">{{hidden()}}
+<div class="import-dropzone" tabindex="0" role="button" data-import-dropzone="folder" aria-label="Drop a company folder here, or press Enter to choose a folder" aria-describedby="import-hint-folder">
+<span class="import-drop-ico" aria-hidden="true">{{icon('files',22)}}</span>
+<strong>Drop a department folder here, or click to choose folder</strong>
+<span class="import-drop-sub">Unrelated spreadsheets, temp locks, summary totals, and cancelled rows are filtered out and shown in preview.</span>
+<input type="file" required name="files" webkitdirectory directory multiple data-import-input="folder" tabindex="-1">
 </div>
+<p class="import-hint" id="import-hint-folder">Nothing is overwritten until you review the detected columns and click <b>Confirm &amp; Import</b>.</p>
+<button class="secondary import-manual-btn" type="submit" data-import-manual>{{icon('files')}} Scan folder &amp; import</button>
+</form>
+</div>
+{# Live accessible status and error regions rendered inline beneath the drop zone. #}
+<div id="import-status" class="import-status" role="status" aria-live="polite" hidden></div>
+<div id="import-error" class="import-error" role="alert" aria-live="assertive" hidden></div>
 {% else %}
 <div class="import-form-card"><p class="import-hint">Live purchasing source connected: <b style="color:var(--obs-ink)">{{linked}}</b>. Use Refresh connections above to sync.</p></div>
 {% endif %}
 </div>
 
 <div class="schema-guide">
-<h3>Canonical Target Schema</h3>
+<h3>What your sheets should include</h3>
 <div class="schema-grid">
-<div class="schema-cell"><b>Vendors</b><span>Vendor ID, legal name, GSTIN / tax ID, active status</span></div>
-<div class="schema-cell"><b>PO_Lines</b><span>PO #, line, SKU, ordered qty, net rate, GST %, gross limit</span></div>
-<div class="schema-cell"><b>Receipts</b><span>GRN #, PO link, accepted qty, UOM, received date</span></div>
-<div class="schema-cell"><b>Advances &amp; Prior</b><span>Prepayment deductions, terms caps, prior approved claims</span></div>
+<div class="schema-cell"><b>Suppliers</b><span>Supplier ID, legal name, GSTIN / tax ID, active status</span></div>
+<div class="schema-cell"><b>Purchase Orders</b><span>PO #, line, item code, ordered qty, unit rate, GST %</span></div>
+<div class="schema-cell"><b>Goods Receipts (GRN)</b><span>GRN #, PO link, accepted qty, unit, received date</span></div>
+<div class="schema-cell"><b>Advances &amp; History</b><span>Prepayment advances, contract fee caps, prior approvals</span></div>
 </div>
 <div class="import-templates">
-<a href="/samples/procurement.xlsx">{{icon('download',14)}} Excel template</a>
-{% if not central %}<a href="/samples/procurement-advances.xlsx">Advance register workbook</a><a href="/samples/INV-57-advance.pdf">INV-57 PDF</a>{% endif %}
+<a href="/samples/procurement.xlsx">{{icon('download',14)}} Download sample Excel workbook</a>
+{% if not central %}<a href="/samples/procurement-advances.xlsx">Sample workbook with advances</a><a href="/samples/INV-57-advance.pdf">Sample INV-57 PDF</a>{% endif %}
 </div>
 </div>
+{# Full-width dry-run preview card spans across both columns of the drop bay so multi-sheet previews leave zero empty column gap. #}
+{% if not linked %}<div id="import-preview" class="import-preview" hidden></div>{% endif %}
 </div>
 </section>
 
 {# STAGE 2: Interactive Sheet-by-Sheet Transformation & Quarantine Bench (34% Obsidian rail / 66% Vellum inspector). #}
 {% if s.import_report %}
-<section class="transform-bench" aria-label="Last import report">
+<section class="transform-bench" id="last-import-report" aria-label="Last import report">
 <div class="transform-head">
 <div>
 <h3>Last import report</h3>
-<p class="text-xs muted">Scanned {{s.import_report.files_scanned}} file(s) &middot; Mapped {{s.import_report.mapped|length}} tab(s) &middot; Ignored {{s.import_report.ignored|length}} &middot; Skipped {{s.import_report.skipped|length}} row(s)</p>
+<p class="text-xs muted">Scanned {{s.import_report.files_scanned}} file(s) &middot; Imported {{s.import_report.mapped|length}} sheet(s) &middot; Ignored {{s.import_report.ignored|length}} &middot; Skipped {{s.import_report.skipped|length}} row(s)</p>
 </div>
-<span class="version">{{s.import_report.engine}}</span>
+<div class="flex items-center gap-3 flex-wrap">
+<span class="version">{{engine_labels.get(s.import_report.engine, s.import_report.engine)}}</span>
+<a class="secondary" href="/">Open Dashboard &rarr;</a>
+</div>
 </div>
 <div class="transform-grid">
 <div class="transform-rail" role="tablist" aria-label="Inspect imported tabs and quarantine">
 {% if s.import_report.mapped %}
-<div class="rail-group-label">Mapped tables ({{s.import_report.mapped|length}})</div>
+<div class="rail-group-label">Imported sheets ({{s.import_report.mapped|length}})</div>
 {% for m in s.import_report.mapped %}
 <button type="button" class="sheet-tab-btn" role="tab" aria-selected="{{'true' if loop.first else 'false'}}" data-report-tab="map-{{loop.index}}">
 <span><b>{{m.tab}}</b><small>{{m.file}}</small></span>
-<span class="sheet-tab-tag">{{m.target}} &middot; {{m.rows}}</span>
+<span class="sheet-tab-tag">{{table_labels.get(m.target, m.target)}} &middot; {{m.rows}}</span>
 </button>
 {% endfor %}
 {% endif %}
 {% if s.import_report.skipped %}
-<div class="rail-group-label">Quarantined rows</div>
+<div class="rail-group-label">Filtered rows</div>
 <button type="button" class="sheet-tab-btn" role="tab" aria-selected="{{'true' if not s.import_report.mapped else 'false'}}" data-report-tab="quarantined">
-<span><b>Skipped / Cancelled</b><small>Dropped before validation</small></span>
+<span><b>Skipped / Cancelled</b><small>Excluded before matching</small></span>
 <span class="sheet-tab-tag bad">{{s.import_report.skipped|length}}</span>
 </button>
 {% endif %}
 {% if s.import_report.ignored %}
-<div class="rail-group-label">Ignored files</div>
+<div class="rail-group-label">Ignored files &amp; tabs</div>
 <button type="button" class="sheet-tab-btn" role="tab" aria-selected="false" data-report-tab="ignored">
-<span><b>Ignored junk / unrelated</b><small>Excluded from PO schema</small></span>
+<span><b>Ignored unrelated sheets</b><small>Not used for AP matching</small></span>
 <span class="sheet-tab-tag warn">{{s.import_report.ignored|length}}</span>
 </button>
 {% endif %}
@@ -102,13 +131,13 @@
 <div class="transform-pane">
 {% for m in s.import_report.mapped %}
 <div data-report-panel="map-{{loop.index}}" {% if not loop.first %}hidden{% endif %}>
-<div class="row"><b>{{m.file}} / {{m.tab}} &rarr; <span class="mono">{{m.target}}</span></b><span class="badge approved">{{m.rows}} rows validated</span></div>
+<div class="row"><b>{{m.file}} / {{m.tab}} &rarr; {{table_labels.get(m.target, m.target)}}</b><span class="badge approved">{{m.rows}} rows validated</span></div>
 {% if m.reason %}<p class="text-xs muted mt-2">{{m.reason}}</p>{% endif %}
 {% if m.column_pairs %}
-<div class="map-chips">{% for pair in m.column_pairs %}<span class="map-chip">"{{pair.raw}}" &rarr; <strong>{{pair.target}}</strong></span>{% endfor %}</div>
+<div class="map-chips" aria-label="Column mapping">{% for pair in m.column_pairs %}<span class="map-chip">&ldquo;{{pair.raw}}&rdquo; &rarr; <strong>{{pair.target|replace('_',' ')}}</strong></span>{% endfor %}</div>
 {% endif %}
 {% if m.preview_cols and m.preview_rows %}
-<div class="scroll"><table><thead><tr>{% for col in m.preview_cols %}<th>{{col}}</th>{% endfor %}</tr></thead>
+<div class="scroll"><table><thead><tr>{% for col in m.preview_cols %}<th>{{col|replace('_',' ')|title}}</th>{% endfor %}</tr></thead>
 <tbody>{% for row in m.preview_rows %}<tr>{% for cell in row %}<td class="mono">{{cell or '—'}}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
 {% endif %}
 </div>
@@ -116,7 +145,7 @@
 
 {% if s.import_report.skipped %}
 <div data-report-panel="quarantined" {% if s.import_report.mapped %}hidden{% endif %}>
-<div class="row mb-3"><b>Skipped rows quarantined before validation</b><span class="badge rejected">{{s.import_report.skipped|length}} rows</span></div>
+<div class="row mb-3"><b>Skipped rows filtered out before matching</b><span class="badge rejected">{{s.import_report.skipped|length}} rows</span></div>
 <div class="scroll"><table><thead><tr><th>File / Tab</th><th>Row</th><th>Label</th><th>Reason</th></tr></thead>
 <tbody>{% for k in s.import_report.skipped %}<tr class="quarantine-row"><td>{{k.file}} / <b>{{k.tab}}</b></td><td class="mono">row {{k.row}}</td><td class="q-label">{{k.label}}</td><td><span class="src-warn">{{k.reason}}</span></td></tr>{% endfor %}</tbody></table></div>
 </div>
@@ -124,7 +153,7 @@
 
 {% if s.import_report.ignored %}
 <div data-report-panel="ignored" {% if s.import_report.mapped or s.import_report.skipped %}hidden{% endif %}>
-<div class="row mb-3"><b>Ignored junk / unrelated sheets</b><span class="badge needs">{{s.import_report.ignored|length}} ignored</span></div>
+<div class="row mb-3"><b>Ignored files and unrelated sheets</b><span class="badge needs">{{s.import_report.ignored|length}} ignored</span></div>
 <div class="scroll"><table><thead><tr><th>File</th><th>Tab</th><th>Reason</th></tr></thead>
 <tbody>{% for g in s.import_report.ignored %}<tr><td class="mono">{{g.file}}</td><td>{{g.tab}}</td><td>{{g.reason}}</td></tr>{% endfor %}</tbody></table></div>
 </div>
@@ -134,9 +163,9 @@
 </section>
 {% endif %}
 
-{# Quiet collapsible connections panel in isolated demo mode so the drop stage owns top-of-page focus. #}
-{% if not central and not login %}
-<details class="connections-disclosure mt-5"><summary>AP connections &middot; Isolated demo</summary>
+{# Quiet collapsible sign-in & connections disclosure below the upload bay whenever visitor is not signed in as central operator. #}
+{% if not central %}
+<details class="connections-disclosure mt-5"><summary>{{'Workspace sign-in & connections' if login else 'AP connections · Isolated demo'}}</summary>
 <div class="mt-3">{% include 'connections.html' %}</div></details>
 {% endif %}
 {% endif %}
