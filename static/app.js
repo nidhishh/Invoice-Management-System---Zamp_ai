@@ -269,6 +269,16 @@ function showPage(n) {
 document.addEventListener('change', e=>{
   if (e.target.id==='page') showPage(e.target.value);
   if (e.target.matches('select[name=field]')) {
+    // Handle both the inline Verify Supplier panel dropdown and the Details correction dropdown.
+    if (e.target.matches('[data-sv-field]')) {
+      const form = e.target.closest('form');
+      const opt = e.target.selectedOptions[0];
+      const input = form && $('[data-sv-value]', form);
+      if (input && opt) input.value = opt.dataset.svInit || '';
+      const src = all('[data-locate][data-box]').find(f=>f.dataset.locate===e.target.value);
+      if (src) focusField(src);
+      return;
+    }
     const source = all('[data-locate][data-box]').find(f=>f.dataset.locate===e.target.value);
     if (source) focusField(source);
     // Prefill the current OCR reading and clarify expected syntax for tax basis fields.
@@ -280,6 +290,22 @@ document.addEventListener('change', e=>{
       input.placeholder = e.target.value.endsWith('.basis') ? 'excl or incl' : 'Printed value';
     }
   }
+});
+// Delegated live vendor-register search inside the inline Verify Supplier panel.
+document.addEventListener('input', e => {
+  if (!e.target.matches('[data-sv-search]')) return;
+  const panel = e.target.closest('#supplier-verify-panel');
+  if (!panel) return;
+  const q = e.target.value.trim().toLowerCase();
+  let shown = 0;
+  all('[data-sv-vendor]', panel).forEach(row => {
+    const ok = !q || row.dataset.svVendor.includes(q);
+    row.hidden = !ok;
+    if (ok) shown++;
+  });
+  const count = $('[data-sv-count]', panel);
+  if (count) count.textContent = String(shown);
+  scheduleTether();
 });
 document.addEventListener('click',e=>{
   const b=e.target.closest('button,a,tr,div[data-locate]');
@@ -313,6 +339,73 @@ document.addEventListener('click',e=>{
   }
   if (d.switch) return openDoc(d.switch,d.target);
   if (b.matches('[data-upload]')) fileInput.click();
+  // Delegated inline Verify Supplier panel toggle: keeps PDF unobstructed & tethers directly to printed GSTIN.
+  if (b.matches('[data-supplier-panel]')) {
+    const panel = $('#supplier-verify-panel');
+    if (!panel) return;
+    const open = panel.hidden;
+    panel.hidden = !open;
+    b.setAttribute('aria-expanded', String(open));
+    b.textContent = open ? 'Hide supplier check' : 'Verify supplier';
+    if (open) {
+      panel.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+      const anchor = $('#sv-printed-anchor');
+      if (anchor) {
+        focusField(anchor);
+        setTimeout(scheduleTether, 120);
+      }
+    } else {
+      clearProofTether();
+    }
+    return;
+  }
+  if (b.matches('[data-sv-close]')) {
+    const panel = $('#supplier-verify-panel');
+    const toggle = $('[data-supplier-panel]');
+    if (panel) panel.hidden = true;
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.textContent = 'Verify supplier';
+    }
+    clearProofTether();
+    return;
+  }
+  // Clicking "Use this GSTIN" on a registered vendor row pre-fills the inline verified correction form.
+  if (b.matches('[data-pick-gstin]')) {
+    const panel = $('#supplier-verify-panel');
+    const details = $('#sv-correct-details');
+    if (details) details.open = true;
+    const sel = panel && $('[data-sv-field]', panel);
+    const val = panel && $('[data-sv-value]', panel);
+    const reason = panel && $('[data-sv-reason]', panel);
+    const chk = panel && $('[data-sv-confirm]', panel);
+    if (sel) sel.value = 'identity';
+    if (val) val.value = b.dataset.pickGstin || '';
+    if (reason) reason.value = 'Matched printed GSTIN to ' + (b.dataset.pickName || 'vendor register');
+    if (chk) chk.focus();
+    notify('Pre-filled GSTIN ' + (b.dataset.pickGstin || '') + '. Confirm against the highlighted PDF and save.');
+    scheduleTether();
+    return;
+  }
+  // Escalate an unregistered supplier to Procurement with a pre-filled onboarding clarification draft.
+  if (b.matches('[data-ask-procurement]')) {
+    const more = $('#more');
+    const clar = $('#clarification');
+    if (more) more.open = true;
+    if (clar) clar.open = true;
+    const toSel = clar && $('select[name="to"]', clar);
+    const draft = $('#vendor-draft');
+    if (toSel) toSel.value = 'Procurement';
+    if (draft) {
+      const sup = b.dataset.svSupplier || 'this supplier';
+      const gst = b.dataset.svGstin || 'missing GSTIN';
+      const inv = b.dataset.svInv || 'this invoice';
+      draft.value = 'Please confirm whether ' + sup + ' (GSTIN: ' + gst + ') should be onboarded in the vendor register and share the approved PO / GRN details for invoice ' + inv + '.';
+      draft.scrollIntoView({block: 'center', behavior: 'smooth'});
+      draft.focus();
+    }
+    return;
+  }
   // Delegate "Verify readings" on document so it still works after poll() replaces #main post-Processing.
   if (b.matches('[data-verify-fields]')) {
     const more = $('#more');

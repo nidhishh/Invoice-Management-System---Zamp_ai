@@ -1254,6 +1254,189 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
 .response { border-left: 1px solid var(--vel-line-strong); }
 
 /* =============================================================================
+   INLINE SUPPLIER VERIFICATION PANEL (#supplier-verify-panel on Audit Review)
+   Keeps the left PDF Light-Table unobstructed while comparing against register.
+   ============================================================================= */
+.sv-panel {
+  margin-top: 16px;
+  border: 1px solid var(--obs-line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--vel-sheet);
+  box-shadow: 0 8px 22px rgba(14, 17, 22, 0.1);
+}
+.sv-head {
+  background: var(--obs-bg);
+  color: var(--obs-ink);
+  padding: 11px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.sv-head-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sv-head strong {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 400;
+  color: var(--obs-ink);
+}
+.sv-dataset-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  background: var(--obs-bar);
+  border: 1px solid var(--obs-line);
+  color: var(--obs-brass);
+}
+.sv-close {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  color: var(--obs-muted);
+  border: 1px solid var(--obs-line);
+}
+.sv-close:hover { background: var(--obs-hover); color: var(--obs-ink); }
+
+.sv-body { padding: 15px 16px; display: flex; flex-direction: column; gap: 13px; }
+.sv-printed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 13px;
+  background: var(--vel-pin);
+  border: 1px solid var(--vel-line);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.sv-printed:hover { background: var(--vel-hover); border-color: var(--vel-line-strong); }
+.sv-printed small {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.sv-printed b { display: block; font-size: 14px; color: var(--ink); margin-top: 2px; }
+.sv-gstin-pill {
+  padding: 4px 10px;
+  background: var(--vel-sheet);
+  border: 1px solid var(--vel-line-strong);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sv-diagnosis {
+  padding: 12px 14px;
+  border-radius: 5px;
+  border: 1px solid var(--vermilion-line);
+  background: var(--vermilion-bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sv-diagnosis.is-typo { border-color: var(--brass-line); background: var(--brass-bg); }
+.sv-diagnosis strong { display: block; font-size: 13px; color: var(--vermilion); }
+.sv-diagnosis.is-typo strong { color: var(--brass); }
+.sv-diagnosis p { margin: 3px 0 0; font-size: 12px; color: var(--ink-2); max-width: 48ch; }
+.sv-import-btn { font-size: 12px; padding: 8px 13px; text-decoration: none; }
+
+.sv-reg-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.sv-reg-head h3 {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.sv-search { padding: 5px 10px; font-size: 12px; width: 200px; max-width: 100%; }
+
+.sv-vendor-list {
+  border: 1px solid var(--vel-line);
+  border-radius: 5px;
+  overflow: hidden;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.sv-vendor-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--vel-line);
+  background: var(--vel-sheet);
+}
+.sv-vendor-row:first-child { border-top: 0; }
+.sv-vendor-row.is-match { background: #FFFBF0; }
+.sv-vendor-info { min-width: 0; }
+.sv-vendor-info b { display: block; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+.sv-vendor-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.diff-char {
+  display: inline-block;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: var(--forest-bg);
+  color: var(--forest);
+  font-weight: 700;
+}
+.sv-hint-chip {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--brass-bg);
+  color: var(--brass);
+  border: 1px solid var(--brass-line);
+}
+.sv-pick-primary {
+  padding: 6px 11px;
+  border-radius: 4px;
+  background: var(--obs-brass);
+  color: var(--obs-bg);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.sv-pick-primary:hover { background: #F0BA54; }
+.sv-pick-btn { padding: 6px 11px; font-size: 12px; }
+
+.sv-correct-box { border: 1px solid var(--vel-line); border-radius: 5px; background: var(--vel-pin); }
+.sv-correct-box > summary { padding: 10px 13px; font-size: 12px; background: transparent; border: 0; color: var(--ink-2); }
+.sv-correct-form { padding: 0 13px 13px; display: flex; flex-direction: column; gap: 9px; }
+.sv-form-row { display: grid; grid-template-columns: 165px minmax(0, 1fr); gap: 8px; }
+.sv-check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink); cursor: pointer; }
+.sv-footer {
+  padding-top: 10px;
+  border-top: 1px solid var(--vel-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* =============================================================================
    SCREEN 4: PURCHASE ORDERS LEDGER HARMONIZATION
    ============================================================================= */
 .order-tools .pill[aria-pressed="true"] { background: var(--ink); color: var(--vel-sheet); }
@@ -1290,6 +1473,7 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
   .metrics.impact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metrics.impact button { border-bottom: 1px solid var(--vel-line); }
   .schema-grid { grid-template-columns: 1fr; }
+  .sv-form-row { grid-template-columns: 1fr; }
 }
 @media (max-width: 620px) {
   body, body.rail-collapsed { --side: 0px; }

@@ -56,6 +56,81 @@ def stage_summary(run):
     return dict(done=done, total=total, flagged=flagged, elapsed=elapsed)
 
 
+def _edit_distance(a: str, b: str) -> int:
+    """Small Levenshtein edit distance for comparing 15-character GSTINs/supplier IDs."""
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        for j, cb in enumerate(b, 1):
+            curr.append(min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = curr
+    return prev[-1]
+
+
+def vendor_matches(run, vendors):
+    """Rank loaded workspace vendors against the invoice's printed supplier name & GSTIN for Verify Supplier UI."""
+    from zamp_ap.rules import normalise_name
+
+    ev = run.get('evidence') or {}
+    printed_name = str(ev.get('supplier', {}).get('value') or '').strip()
+    printed_id = str(ev.get('identity', {}).get('value') or '').strip()
+    clean_id = re.sub(r'[^A-Z0-9]', '', printed_id.upper())
+    norm_printed = normalise_name(printed_name)
+    printed_tokens = set(norm_printed.split()) if norm_printed else set()
+
+    ranked = []
+    for v in vendors or []:
+        vid = str(v.get('vendor_id') or '')
+        legal = str(v.get('legal_name') or '')
+        ref = str(v.get('identity_reference') or '')
+        status = str(v.get('status') or 'approved').capitalize()
+        clean_ref = re.sub(r'[^A-Z0-9]', '', ref.upper())
+
+        dist = _edit_distance(clean_id, clean_ref) if (clean_id and clean_ref) else 99
+        # Highlight exact mismatch indices when printed and registered IDs share length with <= 3 typos.
+        diff_positions = (
+            [idx for idx, (ca, cb) in enumerate(zip(clean_id, ref.upper())) if ca != cb]
+            if (clean_id and len(clean_id) == len(ref) and 1 <= dist <= 3)
+            else []
+        )
+
+        norm_legal = normalise_name(legal)
+        legal_tokens = set(norm_legal.split()) if norm_legal else set()
+        name_exact = bool(norm_printed and norm_legal and (norm_printed == norm_legal or norm_printed.replace(' ', '') == norm_legal.replace(' ', '')))
+        overlap = (len(printed_tokens & legal_tokens) / max(1, len(printed_tokens | legal_tokens))) if (printed_tokens and legal_tokens) else 0.0
+
+        is_close = (1 <= dist <= 3) or name_exact or overlap >= 0.6
+        if dist == 1:
+            hint = '1 character differs from PDF GSTIN'
+        elif 2 <= dist <= 3:
+            hint = f'{dist} characters differ from PDF GSTIN'
+        elif name_exact or overlap >= 0.6:
+            hint = 'Legal name matches — GSTIN differs'
+        else:
+            hint = 'Loaded in current dataset'
+
+        # Sort close matches first (smallest GSTIN edit distance, then strongest name overlap, then alphabetical).
+        sort_key = (0 if is_close else 1, dist, -overlap, legal.casefold())
+        ranked.append((sort_key, dict(
+            vendor_id=vid, legal_name=legal, identity_reference=ref, status=status,
+            is_close=is_close, dist=dist, diff_positions=diff_positions, hint=hint,
+        )))
+
+    ranked.sort(key=lambda item: item[0])
+    candidates = [item[1] for item in ranked]
+    return dict(
+        has_close_match=any(c['is_close'] for c in candidates),
+        total_vendors=len(candidates),
+        candidates=candidates,
+    )
+
+
 def amount_summary(run):
     """Surface candidate amounts without changing verification or allocation."""
     fields = run['evidence']

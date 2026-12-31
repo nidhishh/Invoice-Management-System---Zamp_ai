@@ -112,6 +112,89 @@
 {% if case.mode and 'incomplete' in case.mode %}<p>Automatic investigation stopped before completing these checks.</p>{% endif %}
 {% else %}<h3>{{task.action}}</h3><p>{{task.why}}</p>{% endif %}
 </div></div>
+{# Inline right-pane Supplier Verification Panel: keeps the left PDF Light-Table 100% unobstructed while comparing against the loaded Vendor Register. #}
+{% if active and not task.waiting and supplier_missing %}
+{% set vm=review_ui.vendor_matches(r, s.data.Vendors) %}
+<section class="sv-panel" id="supplier-verify-panel" aria-label="Verify supplier against vendor register" hidden>
+<div class="sv-head">
+<div class="sv-head-title">
+<strong>Verify supplier against register</strong>
+<span class="sv-dataset-chip">{{s.dataset}} &middot; {{vm.total_vendors}} vendor{{'' if vm.total_vendors==1 else 's'}}</span>
+</div>
+<button type="button" class="sv-close" data-sv-close aria-label="Close supplier verification panel">{{icon('x',15)}}</button>
+</div>
+<div class="sv-body">
+<div class="sv-printed" id="sv-printed-anchor" data-locate="{{'identity' if e.get('identity') and e.identity.box else 'supplier'}}" title="Click to highlight supplier GSTIN on PDF">
+<div>
+<small>Read from source PDF (highlighted on left)</small>
+<b>{{e.supplier.value or 'Supplier name missing'}}</b>
+</div>
+<span class="sv-gstin-pill">{{e.identity.value or 'ID missing'}}</span>
+</div>
+{% if vm.has_close_match %}
+<div class="sv-diagnosis is-typo">
+<div>
+<strong>Possible GSTIN or name typo detected</strong>
+<p>A close approved vendor exists in your register. Compare the highlighted PDF on the left, then click <b>Use this GSTIN</b> below.</p>
+</div>
+</div>
+{% else %}
+<div class="sv-diagnosis">
+<div>
+<strong>Not found in your loaded vendor register</strong>
+<p>None of your {{vm.total_vendors}} loaded vendor{{'' if vm.total_vendors==1 else 's'}} match {{e.supplier.value or 'this supplier'}} ({{e.identity.value or 'missing ID'}}). Upload their Vendor &amp; PO sheet or ask Procurement to onboard them.</p>
+</div>
+<a class="primary sv-import-btn" href="/imports">Import Vendor / PO Sheet &rarr;</a>
+</div>
+{% endif %}
+<div>
+<div class="sv-reg-head">
+<h3>Loaded vendors (<span data-sv-count>{{vm.total_vendors}}</span>)</h3>
+{% if vm.total_vendors > 3 %}<input type="search" class="sv-search" data-sv-search placeholder="Filter vendor or GSTIN..." aria-label="Filter registered vendors">{% endif %}
+</div>
+<div class="sv-vendor-list">
+{% for v in vm.candidates %}
+<div class="sv-vendor-row {{'is-match' if v.is_close else ''}}" data-sv-vendor="{{(v.legal_name ~ ' ' ~ v.identity_reference)|lower}}">
+<div class="sv-vendor-info">
+<b>{{v.legal_name}}</b>
+<div class="sv-vendor-meta">
+<span>{% if v.diff_positions %}{% for ch in v.identity_reference %}{% if loop.index0 in v.diff_positions %}<span class="diff-char">{{ch}}</span>{% else %}{{ch}}{% endif %}{% endfor %}{% else %}{{v.identity_reference}}{% endif %}</span>
+<span>&middot; {{v.status}}</span>
+{% if v.is_close %}<span class="sv-hint-chip">{{v.hint}}</span>{% endif %}
+</div>
+</div>
+<button type="button" class="{{'sv-pick-primary' if v.is_close else 'secondary sv-pick-btn'}}" data-pick-gstin="{{v.identity_reference}}" data-pick-name="{{v.legal_name}}">{{'Use this GSTIN' if v.is_close else 'Use GSTIN'}}</button>
+</div>
+{% else %}
+<div class="sv-vendor-row"><span class="muted text-xs">No vendors loaded in this workspace.</span></div>
+{% endfor %}
+</div>
+</div>
+{% if actor=='AP executive' %}
+<details class="sv-correct-box" id="sv-correct-details" {% if vm.has_close_match %}open{% endif %}>
+<summary>Edit printed GSTIN or supplier name (if PDF was misread)</summary>
+<form class="sv-correct-form" method="post" action="/claims/{{r.id}}/corrections">{{hidden(r)}}
+<input type="hidden" name="page" value="{{e.identity.page if e.get('identity') and e.identity.page else 1}}">
+<div class="sv-form-row">
+<select name="field" aria-label="Supplier field to correct" data-sv-field>
+<option value="identity" data-sv-init="{{e.identity.value or ''}}">Supplier GSTIN / ID</option>
+<option value="supplier" data-sv-init="{{e.supplier.value or ''}}">Supplier Legal Name</option>
+</select>
+<input type="text" name="value" required class="mono" value="{{e.identity.value or ''}}" placeholder="Verified value from PDF" data-sv-value>
+</div>
+<input type="text" name="reason" required placeholder="Reason for correction" data-sv-reason>
+<label class="sv-check"><input type="checkbox" name="confirmed" required data-sv-confirm><span>I verified this value directly against the highlighted PDF on the left</span></label>
+<div class="actions"><button class="btn-approve primary">Save correction &amp; recheck</button></div>
+</form>
+</details>
+{% endif %}
+<div class="sv-footer">
+<span>New suppliers are onboarded via Data Import or Procurement.</span>
+<button type="button" class="link" data-ask-procurement data-sv-supplier="{{e.supplier.value or ''}}" data-sv-gstin="{{e.identity.value or ''}}" data-sv-inv="{{title}}">Ask Procurement to onboard supplier &rarr;</button>
+</div>
+</div>
+</section>
+{% endif %}
 {% if task.excess and r.competition and active and not task.waiting %}<p class="conflict">Other claims also exceed the remaining balance. Check them in Details.</p>{% endif %}
 {% if r.round_verified and r.round_review %}
 <p class="pad">Verified {{cash(r.round_verified.amount)}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Difference {{cash(r.round_review.expected-r.round_verified.amount)}} within &plusmn;&#8377;1</p>
@@ -162,7 +245,7 @@
 {% elif link %}<button class="primary" data-open="confirm-link">Review match with {{link.po}}</button>
 <dialog id="confirm-link"><form method="post" class="stack" action="/claims/{{r.id}}/accept-link">{{hidden(r)}}<h2>Confirm {{link.po}} and {{link.receipt}}</h2><p>This checks the invoice again without approving it.</p><label>Why is this the right order?<input required name="reason"></label><div class="actions"><button class="secondary" type="button" data-close>Cancel</button><button class="primary">Confirm {{link.po}} / {{link.receipt}} and recheck</button></div></form></dialog>
 {% elif task.target!='AP' or task.excess %}<button class="primary" onclick="document.getElementById('more').open=true;document.getElementById('clarification').open=true;document.getElementById('vendor-draft').focus()">{{'Review correction request' if task.excess else 'Ask ' ~ task.target|lower ~ ' to confirm'}}</button>
-{% elif not r.duplicate_matches %}<button class="primary" data-verify-fields>Verify{{' supplier' if supplier_missing else ' readings'}}</button>{% endif %}
+{% elif not r.duplicate_matches %}{% if supplier_missing %}<button type="button" class="primary" data-supplier-panel aria-expanded="false" aria-controls="supplier-verify-panel">Verify supplier</button>{% else %}<button class="primary" data-verify-fields>Verify readings</button>{% endif %}{% endif %}
 {% endif %}
 <button class="quiet-reject" data-open="reject">Reject</button></div>
 {% endif %}
