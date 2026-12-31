@@ -225,7 +225,7 @@ def view(request:Request,rid:str=''):
         route=routes[job['id']]
         item=work[job['id']]
         case=job.get('case')
-        if case and job['status']=='Needs review' and not item['waiting']:
+        if case and job['status']=='Needs review' and not item['waiting'] and not case.get('mode','').endswith('incomplete'):
             if case['context']==agent.context(s,job)[0]:
                 item.update(case=case,target=case['target'],why=case['reason'])
                 if case.get('proposal'): item['action']='Confirm order link'
@@ -278,15 +278,14 @@ def source(request:Request,rid:str,page:int=0):
         return Response(reader.render(raw,page-1),media_type='image/png')
     return Response(raw,media_type='application/pdf',headers={'Content-Disposition':'attachment; filename="source.pdf"'})
 
-def investigate(sid,rid,expected,use_model=None):
-    if use_model is None: use_model=gemini_enabled()
+def investigate(sid,rid,expected,use_model=False):
     with workspace(sid) as (s,_):
         r=find(s,rid)
         refresh(s)
         if r['status']!='Needs review' or stamp(r)!=expected: return
         token,pending=agent.context(s,r)
         snapshot=copy.deepcopy(r)
-    # Use live Gemini tool-selection when enabled; runs asynchronously in production so extraction stays fast.
+    # Provider tool selection requires an explicit opt-in.
     result=agent.investigate(snapshot,token,pending,document(sid,snapshot['hash']),worker.issue(snapshot),use_model)
     with workspace(sid) as (s,_):
         r=find(s,rid)
@@ -421,7 +420,8 @@ def process(sid,rid,attempt):
                     with workspace(sid) as (s_ref,_):
                         known_vendors=[v['identity_reference'] for v in s_ref['data']['Vendors']]
                         known_buyers=list({p['buyer_id'] for p in s_ref['data']['PO_Lines']})
-                    fields=reader.verify_scan(result,count,scan_ocr=reader.scan_ocr_pages(raw,count,deadline-10),
+                    scan_ocr=reader.scan_ocr_pages(raw,count,deadline-10)
+                    fields=reader.verify_scan(result,count,scan_ocr=scan_ocr,
                                               known_vendors=known_vendors,known_buyers=known_buyers,deadline=deadline-3)
                     verification_mode='math_erp'
                     ocr_source='Math + ERP fallback'
@@ -430,6 +430,22 @@ def process(sid,rid,attempt):
                 missing=set(range(1,count+1))-covered
                 if missing:
                     fields['components'].append('Unverified PDF pages '+', '.join(map(str,sorted(missing)))+'. Check for omitted items or separate invoices.')
+        if verification_mode=='math_erp' and scan_ocr:
+            scan_rows=scan_ocr.get('rows',[])
+            ocr_rows=reader.ocr_lines(scan_rows)
+            if scan_rows and not single_reader:
+                from zamp_ap import recovery
+                with workspace(sid) as (state_ref,_):
+                    preview=copy.deepcopy(state_ref)
+                preview_run=find(preview,rid)
+                preview_run['verification_mode']=verification_mode
+                quads=scan_ocr.get('quads',{})
+                if quads: fields['photo_quads']=quads
+                preview_run['id_pools']={'identity':known_vendors,'buyer':known_buyers}
+                recovery.resolve(preview,preview_run,raw,fields,scan_rows,ocr_rows,deadline-3)
+                if quads:
+                    reader.restore_photo_boxes(fields,ocr_rows,quads)
+                    fields.pop('photo_quads')
         if mixed and not ai:
             single_reader=True
         # Extract AP-focused financial numbers when text-layer/OCR lines were captured.

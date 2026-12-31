@@ -206,7 +206,7 @@ function focusField(row) {
   const key = row.dataset.locate === 'total' ? 'gross' : row.dataset.locate;
   const source = fields.find(f => f.dataset.locate===key);
   if (!source) return;
-  const select = $('select[name=field]');
+  const select = $('#evidence select[name=field]');
   if (select) select.value = key;
   const page = Number(source.dataset.page);
   const same = fields.filter(f => f.dataset.page===source.dataset.page);
@@ -216,7 +216,7 @@ function focusField(row) {
   row.classList.add('selected');
   if (page && $('#page')) {
     $('#page').value = String(page);
-    const input = $('input[name=page]');
+    const input = $('#evidence input[name=page]');
     if (input) input.value = page;
     showPage(page);
   }
@@ -275,6 +275,11 @@ document.addEventListener('change', e=>{
       const opt = e.target.selectedOptions[0];
       const input = form && $('[data-sv-value]', form);
       if (input && opt) input.value = opt.dataset.svInit || '';
+      // Fall back to page 1 if an option omits data-sv-page so the hidden page input is always valid.
+      form.elements.page.value = (opt && opt.dataset.svPage) || '1';
+      form.elements.confirmed.checked = false;
+      form.elements.reason.value = '';
+      $('#sv-printed-anchor').dataset.locate = e.target.value;
       const src = all('[data-locate][data-box]').find(f=>f.dataset.locate===e.target.value);
       if (src) focusField(src);
       return;
@@ -293,6 +298,10 @@ document.addEventListener('change', e=>{
 });
 // Delegated live vendor-register search inside the inline Verify Supplier panel.
 document.addEventListener('input', e => {
+  if (e.target.matches('[data-sv-value]')) {
+    e.target.form.elements.confirmed.checked = false;
+    e.target.form.elements.reason.value = '';
+  }
   if (!e.target.matches('[data-sv-search]')) return;
   const panel = e.target.closest('#supplier-verify-panel');
   if (!panel) return;
@@ -379,11 +388,20 @@ document.addEventListener('click',e=>{
     const val = panel && $('[data-sv-value]', panel);
     const reason = panel && $('[data-sv-reason]', panel);
     const chk = panel && $('[data-sv-confirm]', panel);
-    if (sel) sel.value = 'identity';
-    if (val) val.value = b.dataset.pickGstin || '';
-    if (reason) reason.value = 'Matched printed GSTIN to ' + (b.dataset.pickName || 'vendor register');
-    if (chk) chk.focus();
-    notify('Pre-filled GSTIN ' + (b.dataset.pickGstin || '') + '. Confirm against the highlighted PDF and save.');
+    const field = b.dataset.pickField === 'supplier' ? 'supplier' : 'identity';
+    if (sel) {
+      sel.value = field;
+      sel.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+    if (val) val.value = (field === 'supplier' ? b.dataset.pickName : b.dataset.pickGstin) || '';
+    if (reason) reason.value = b.dataset.pickExact === '1'
+      ? 'Confirmed printed value matches approved vendor register'
+      : 'Corrected GSTIN typo to match vendor register';
+    if (chk) {
+      chk.checked = false;
+      chk.focus();
+    }
+    notify('Check the printed value on the PDF before confirming.');
     scheduleTether();
     return;
   }

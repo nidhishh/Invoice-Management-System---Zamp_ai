@@ -37,7 +37,7 @@ def recover(raw, fields, rows, deadline):
     columns={t.lower().strip(' .|:'):b for t,b in headers[0]}
     evidence=fields['evidence']
     totals=[evidence[f'{i}.gross'] for i in range(1,count+1)]
-    if not all(t['verified'] and t['page']==1 and t.get('amount_kind')=='taxable' for t in totals): return
+    if not all(t['verified'] and t.get('box') and t['page']==1 and t.get('amount_kind')=='taxable' for t in totals): return
     centers=[reader.mid(t['box'],1) for t in totals]
     gaps=[b-a for a,b in zip(centers,centers[1:])]
     pitch=median(gaps)
@@ -46,7 +46,7 @@ def recover(raw, fields, rows, deadline):
     tess=reader.find_tesseract()
     if not tess: return
     try:
-        clean,_=reader.preprocess_scan(reader.render(raw,0,2.8))
+        clean,_=reader.preprocess_scan(reader.render(raw,0,2.8), quad=fields.get('photo_quads',{}).get(1))
         im=Image.open(io.BytesIO(clean))
         left=max(t['box'][2] for t in totals)+.002
         right=min(1,columns['igst'][2]+.012)

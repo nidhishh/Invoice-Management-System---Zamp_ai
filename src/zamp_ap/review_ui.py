@@ -81,6 +81,8 @@ def vendor_matches(run, vendors):
     printed_name = str(ev.get('supplier', {}).get('value') or '').strip()
     printed_id = str(ev.get('identity', {}).get('value') or '').strip()
     clean_id = re.sub(r'[^A-Z0-9]', '', printed_id.upper())
+    identity_verified = bool(ev.get('identity', {}).get('verified'))
+    supplier_verified = bool(ev.get('supplier', {}).get('verified'))
     norm_printed = normalise_name(printed_name)
     printed_tokens = set(norm_printed.split()) if norm_printed else set()
 
@@ -105,11 +107,20 @@ def vendor_matches(run, vendors):
         name_exact = bool(norm_printed and norm_legal and (norm_printed == norm_legal or norm_printed.replace(' ', '') == norm_legal.replace(' ', '')))
         overlap = (len(printed_tokens & legal_tokens) / max(1, len(printed_tokens | legal_tokens))) if (printed_tokens and legal_tokens) else 0.0
 
-        is_close = (1 <= dist <= 3) or name_exact or overlap >= 0.6
-        if dist == 1:
+        is_exact_id = bool(clean_id and dist == 0)
+        is_close = is_exact_id or (1 <= dist <= 3) or name_exact or overlap >= 0.6
+        if is_exact_id and not (identity_verified and supplier_verified):
+            hint = 'Matches vendor register · confirm PDF reading'
+        elif is_exact_id and status.lower() != 'approved':
+            hint = f'Exact GSTIN match · vendor is {status.lower()}'
+        elif is_exact_id:
+            hint = 'Exact GSTIN match · check legal name'
+        elif dist == 1:
             hint = '1 character differs from PDF GSTIN'
         elif 2 <= dist <= 3:
             hint = f'{dist} characters differ from PDF GSTIN'
+        elif not clean_id and (name_exact or overlap >= 0.6):
+            hint = 'Similar name · check missing GSTIN on PDF'
         elif name_exact or overlap >= 0.6:
             hint = 'Legal name matches — GSTIN differs'
         else:
@@ -119,12 +130,15 @@ def vendor_matches(run, vendors):
         sort_key = (0 if is_close else 1, dist, -overlap, legal.casefold())
         ranked.append((sort_key, dict(
             vendor_id=vid, legal_name=legal, identity_reference=ref, status=status,
+            is_exact_id=is_exact_id, name_exact=name_exact,
             is_close=is_close, dist=dist, diff_positions=diff_positions, hint=hint,
         )))
 
     ranked.sort(key=lambda item: item[0])
     candidates = [item[1] for item in ranked]
     return dict(
+        has_exact_unverified=any(c['is_exact_id'] for c in candidates) and not (identity_verified and supplier_verified),
+        exact_unverified_field='identity' if not identity_verified else 'supplier',
         has_close_match=any(c['is_close'] for c in candidates),
         total_vendors=len(candidates),
         candidates=candidates,

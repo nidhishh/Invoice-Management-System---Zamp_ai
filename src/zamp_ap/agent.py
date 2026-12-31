@@ -4,7 +4,7 @@ import httpx
 from PIL import Image
 from zamp_ap import reader
 from zamp_ap.procurement import D, key, number
-from zamp_ap.rules import cash
+from zamp_ap.rules import cash, routing_verified
 
 def context(s,r):
     orders={key(p) for p in r['records']['orders']}
@@ -74,7 +74,7 @@ def investigate(r,token,pending,raw,issue,model=False):
     case=dict(context=token,steps=steps,state='needs human',mode='Offline rules',reason=issue[2],target=issue[1])
     # Preserve the normal PO search when the supplier is verified.
     task=r.get('internal_assignment')
-    searchable=task and task['action']=='Confirm order' and any(
+    searchable=task and task['action']=='Confirm order' and r.get('ambiguous_links') and any(
         c['name']=='Supplier' and c['ok'] for c in r['checks'])
     if task and not searchable:
         case.update(target=task['target'],reason=task['reason'],draft=task['reason'])
@@ -87,7 +87,7 @@ def investigate(r,token,pending,raw,issue,model=False):
     tools=['resolve_vendor','check_history']
     signals={'unverified_field':bool(uncertain),'missing_link':bool(line),
              'price_exception':any(c['name'].endswith('Net price') for c in bad)}
-    if line: tools.append('search_pos')
+    if line and routing_verified(r) and issue[1]!='Supplier': tools.append('search_pos')
     # Only offer OCR region re-read when bounding boxes or OCR lines actually exist (skip in zero-Tesseract math_erp mode).
     if uncertain and (r['evidence'][uncertain].get('box') or r.get('ocr_rows')): tools.append('reread_region')
     if any(x.get('delta') for x in r['comparison']): tools.append('compare_price')
@@ -158,7 +158,11 @@ def investigate(r,token,pending,raw,issue,model=False):
                     rows=[x for x in r.get('ocr_rows',[]) if x['page']==f['page'] and f['quote'] and f['quote'] in x['text']]
                     if len(rows)==1: f['box']=rows[0]['box']
                 args={'field':uncertain,'page':f['page'],'box':f.get('box')}
-                found=reread(raw,f,deadline)
+                try:
+                    found=reread(raw,f,deadline)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    # A supplementary OCR failure cannot invalidate a verified routing reason.
+                    found='Region unavailable. Inspect the original PDF.'
                 signals['ocr_result']='unavailable' if not found.startswith('OCR suggestion') else (
                     'matches' if found.split(': ',1)[-1].strip()==f['value'] else 'unconfirmed')
             if case.get('draft') and (case['target']!=signals.get('contact',case['target']) or name=='compare_price'):
@@ -170,6 +174,6 @@ def investigate(r,token,pending,raw,issue,model=False):
     except Exception:
         case.pop('proposal',None)
         case.pop('draft',None)
-        case.update(state='needs human',reason='Investigation incomplete. Review evidence or try again.',
+        case.update(state='needs human',reason=issue[2],
                     mode='Model investigation incomplete' if model else 'Offline checks incomplete')
     return case

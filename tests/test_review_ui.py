@@ -68,6 +68,40 @@ class ReviewDisplay(unittest.TestCase):
         self.assertEqual(res_missing['total_vendors'], 1)
         self.assertEqual(res_missing['candidates'][0]['vendor_id'], 'V1')
 
+    def test_exact_gstin_not_a_typo_until_pdf_is_confirmed(self):
+        from tests.test_integrations import Integration
+        from zamp_ap import app
+        from zamp_ap.review_ui import vendor_matches
+
+        flow = Integration()
+        flow.setUp()
+        self.addCleanup(flow.doCleanups)
+        page = flow.flow.upload(42)
+        rid = page.url.path.split('/')[-1]
+        for pending in ('identity', 'supplier'):
+            with self.subTest(pending=pending):
+                with app.workspace(flow.sid) as (state, _):
+                    run = state['runs'][rid]
+                    vendor = state['data']['Vendors'][0]
+                    vendor.update(legal_name='Bharat Industries LLP', identity_reference='24KEVCV6781Q1ZJ')
+                    run['evidence']['identity'].update(value=vendor['identity_reference'], verified=pending!='identity')
+                    run['evidence']['supplier'].update(value=vendor['legal_name'].upper(), verified=False)
+                    app.refresh(state)
+                    vm = vendor_matches(run, state['data']['Vendors'])
+                    self.assertTrue(vm['has_exact_unverified'])
+                    self.assertEqual(vm['exact_unverified_field'], pending)
+                    top = vm['candidates'][0]
+                    self.assertTrue(top['is_exact_id'])
+                    self.assertEqual(top['hint'], 'Matches vendor register · confirm PDF reading')
+                html = flow.client.get(page.url).text
+                self.assertIn('Confirm supplier reading on PDF', html)
+                self.assertNotIn('Supplier could not be matched', html)
+                self.assertNotIn('GSTIN differs', html)
+                self.assertNotIn('Possible GSTIN or name typo detected', html)
+                self.assertIn(f'data-pick-field="{pending}" data-pick-exact="1"', html)
+                self.assertRegex(html, f'<option value="{pending}"[^>]* selected>')
+                self.assertIn('name="confirmed" required data-sv-confirm>', html)
+
     def test_verify_supplier_panel_uses_delegated_toggle(self):
         from pathlib import Path
         js = Path('static/app.js').read_text(encoding='utf-8')

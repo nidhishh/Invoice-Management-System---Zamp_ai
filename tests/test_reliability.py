@@ -15,6 +15,23 @@ def fixture(raw=None):
     return s,r
 
 class Reliability(unittest.TestCase):
+    def test_scan_round_review(self):
+        for printed,expected in [('Round Off Rs.0.31','Ready'),(': : a oe Round Off Rs.0:31','review'),
+                                 ('Round Off Rs.0.32','conflict')]:
+            with self.subTest(printed=printed):
+                s,r=fixture()
+                r.update(verification_mode='math_erp',components=['Round Off Rs. 0:31'])
+                r['evidence']['gross']['value']='47200.31'
+                r['ocr_rows'].append(dict(text=printed,page=1,box=None))
+                rules.refresh(s)
+                self.assertEqual(r['status'],'Ready' if expected=='Ready' else 'Needs review')
+                self.assertEqual(bool(r.get('round_review')),expected=='review')
+                if expected=='review':
+                    r['round_verified']=dict(proof=r['round_review'],actor='AP',amount=31)
+                    rules.refresh(s)
+                    self.assertEqual(r['status'],'Ready')
+                self.assertFalse(s['posted'])
+
     def test_round_review(self):
         flow=test_flow.Flow()
         sid=app.uid()

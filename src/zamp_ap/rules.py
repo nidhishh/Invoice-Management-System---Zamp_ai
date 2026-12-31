@@ -379,38 +379,49 @@ def review(state,r,now,advance=None):
             match=re.fullmatch(r'\s*round[\s-]*off\s*(?:[:–—]|--+|-\s+)?\s*([+-]?)\s*(?:\u20b9|INR|Rs\.?)?\s*([+-]?)\s*'+AMOUNT+r'\s*',clean,re.I)
             if match and not (match[1] and match[2]):
                 return money((match[1] or match[2])+match[3].replace(',',''))
-        if r.get('verification_mode')=='math_erp':
-            # On scanned PDFs without OCR rows, verify Gemini's printed Round Off against exact Grand Total residual (<= Rs 1).
-            claims=[x for x in r['components'] if re.search(r'\bround[\s-]*off\b',x,re.I)]
-            if claims:
-                valid=len(claims)==1 and rounding(claims[0])==diff and abs(diff)<=100
-                check('Printed rounding',valid,'Check printed adjustment against '+cash(diff))
-                if valid:
-                    r['validated_components'].extend(claims)
-        else:
-            printed=[x.get('tax_column',x['text']) for x in r.get('ocr_rows',[]) if re.search(r'\bround[\s-]*off\b',x.get('tax_column',x['text']),re.I)]
-            if printed:
-                valid=len(printed)==1 and rounding(printed[0])==diff and abs(diff)<=100
-
-                claims=[x for x in r['components'] if re.search(r'\bround[\s-]*off\b',x,re.I)]
-                detail='Check printed adjustment against '+cash(diff)
-                def ambiguous(text):
-                    m=re.fullmatch(r'\s*round[\s-]*off\s*:?\s*(?:\u20b9|INR|Rs\.?)?\s*([+-]?)\s*0[:;](\d{2})\s*',text,re.I)
-                    if m: return int(m[1]+m[2])
-                hint=ambiguous(printed[0])
-                if (len(printed)==len(claims)==1 and hint is not None and abs(diff)<=100
-                        and component_claim(claims[0],r['ocr_rows'],ambiguous)==hint):
-                    proof=dict(source=r['hash'],claim=claims[0],expected=diff,hint=hint)
-                    r['round_review']=proof
-                    decision=r.get('round_verified',{})
-                    if decision.get('proof')==proof and allowed_rounding(decision['amount'],diff):
-                        valid=True
-                        amount=decision['amount']
-                        detail=f"Verified {cash(amount)} by {decision['actor']} / calculated {cash(diff)} / residual {cash(diff-amount)}"
-                        r['validated_components'].extend(claims)
-                check('Printed rounding',valid,detail)
-                if valid and len(claims)==1 and component_claim(claims[0],r['ocr_rows'],rounding)==diff:
-                    r['validated_components'].extend(claims)
+        def ambiguous(text):
+            m=re.fullmatch(r'\s*round[\s-]*off\s*:?\s*(?:\u20b9|INR|Rs\.?)?\s*([+-]?)\s*0[:;](\d{2})\s*(?:\(page\s+[1-9]\d*\))?\s*',text,re.I)
+            if m: return int(m[1]+m[2])
+        scan=r.get('verification_mode')=='math_erp'
+        pattern=r'\bround[\s-]*off\b'
+        claims=[x for x in r['components'] if re.search(pattern,x,re.I)]
+        printed=[x.get('tax_column',x['text']) for x in r.get('ocr_rows',[]) if re.search(pattern,x.get('tax_column',x['text']),re.I)]
+        if (scan and claims) or (not scan and printed):
+            detail='Check printed adjustment against '+cash(diff)
+            valid=len(printed)==1 and rounding(printed[0])==diff and abs(diff)<=100
+            hint=None
+            if scan:
+                # A crop can disambiguate punctuation, never override conflicting digits.
+                claim=claims[0]
+                hint=ambiguous(claim)
+                # OCR may group margin speckles with the summary column. Never
+                # strip numbers, signs or extra charge labels from the amount.
+                row=printed[0] if len(printed)==1 else ''
+                prefix=re.search(pattern,row,re.I)
+                if prefix and not re.search(r'\d|[+-]|\w{2}',row[:prefix.start()]):
+                    row=row[prefix.start():]
+                clean=rounding(row)
+                faded=ambiguous(row)
+                conflict=len(printed)>1 or any(v is not None and v!=diff for v in (clean,faded))
+                valid=len(claims)==1 and abs(diff)<=100 and not conflict and (
+                    rounding(claim)==diff or (hint==diff and clean==diff))
+                if len(printed)>1 or any(v is not None and v!=hint for v in (clean,faded)):
+                    hint=None
+            elif len(printed)==len(claims)==1:
+                candidate=ambiguous(printed[0])
+                if component_claim(claims[0],r['ocr_rows'],ambiguous)==candidate:
+                    hint=candidate
+            if not valid and len(claims)==1 and hint is not None and abs(diff)<=100:
+                proof=dict(source=r['hash'],claim=claims[0],expected=diff,hint=hint)
+                r['round_review']=proof
+                decision=r.get('round_verified',{})
+                if decision.get('proof')==proof and allowed_rounding(decision['amount'],diff):
+                    valid=True
+                    amount=decision['amount']
+                    detail=f"Verified {cash(amount)} by {decision['actor']} / calculated {cash(diff)} / residual {cash(diff-amount)}"
+            check('Printed rounding',valid,detail)
+            if valid and len(claims)==1 and (scan or hint is not None or component_claim(claims[0],r['ocr_rows'],rounding)==diff):
+                r['validated_components'].extend(claims)
     for name,amount,valid in [('net',net_sum,all_net),('gross',gross_sum,all_gross),('tax',gross_sum-net_sum,all_gross and all_net)]:
         v=read(name)
         if name=='gross' and r['round_off_paise']:
@@ -476,6 +487,55 @@ def refresh(state,active=None,advance=None):
         update_assignment(r,now)
 
 
+def routing_verified(r):
+    """Only attribute a discrepancy to a counterparty after identity and claim checks."""
+    passed={c['name'] for c in r.get('checks',[]) if c['ok']}
+    blocked={'Dual-reader check','Procurement sync','Replacement supplier','Requested invoice'}
+    return (not r.get('single_reader') and not r.get('link_hold') and not r.get('control_hold')
+            and {'Supplier','Buyer','Duplicate risk'}<=passed
+            and not any(c['name'] in blocked and not c['ok'] for c in r.get('checks',[])))
+
+
+def open_record_question(r,bad):
+    """Ask about procurement facts without guessing the invoice's missing unit or quantity."""
+    records=r.get('records',{})
+    evidence=r.get('evidence',{})
+    allocated_orders={a['po_id'] for a in r.get('alloc',[])}
+    for i in range(1,r.get('count',0)+1):
+        if f'Line {i} · Order and receipt' not in bad: continue
+        def field(name): return evidence.get(f'{i}.{name}',{})
+        if any(field(k).get('value') for k in ('po','receipt')): continue
+        if not all(field(k).get('verified') and field(k).get('value') for k in ('code','description')): continue
+        item=field('code')['value']
+        orders=[p for p in records.get('orders',[]) if p['vendor_id']==r['vendor']
+                and p['buyer_id']==evidence['buyer']['value'] and p['item_code']==item
+                and normalize(p['description'])==normalize(field('description')['value'])
+                and D(p['open_qty'])>0]
+        if not orders: continue
+        receipts=defaultdict(list)
+        for h in records['receipts']: receipts[key(h)].append(h)
+        if field('unit').get('verified') and not field('qty').get('verified'):
+            options=[p['po_id']+'/'+h['receipt_id'] for p in orders for h in receipts[key(p)]
+                     if p['unit']==field('unit')['value']==h['unit'] and D(h['free'])>0]
+            if len(options)>1:
+                return ('Confirm order','Procurement',
+                        f"Line {i}: multiple open records for {item}: "+', '.join(options)+
+                        '. Confirm the applicable order and receipt. AP must still verify the printed quantity.')
+        if len(orders)!=1 or field('unit').get('verified') or not field('qty').get('verified'): continue
+        p=orders[0]
+        deliveries=receipts[key(p)]
+        # Require independent support for this PO on another line. Compare only
+        # the order and its complete delivery history, never the uncertain unit.
+        if p['po_id'] not in allocated_orders or not deliveries or any(h['unit']!=p['unit'] for h in deliveries): continue
+        received=sum(D(h['counted_qty']) for h in deliveries)
+        ordered=D(p['ordered_qty'])
+        if received<ordered:
+            return ('Ask receiving','Receiving',
+                    f"{p['po_id']} line {p['line_id']} ({item}): {received} of {ordered} {p['unit']} received. "
+                    f"Short by {ordered-received} {p['unit']} against the order. Confirm delivery. "
+                    f"AP must still verify the printed unit and link invoice line {i}.")
+
+
 def internal_issue(r):
     """Route verified procurement facts internally even if unrelated fields need AP."""
     if r['status']!='Needs review' or r.get('competition') or r.get('link_hold'): return
@@ -484,14 +544,15 @@ def internal_issue(r):
     if r.get('vendor_status')=='suspended':
         return ('Review suspension','Procurement',
                 f"Vendor {r['vendor']} is suspended. Confirm vendor status before processing. Do not contact the supplier.")
-    if 'Buyer' in bad or r.get('vendor_status')!='approved': return
+    if not routing_verified(r) or r.get('vendor_status')!='approved': return
     shortages=[name+' '+detail for name,detail in bad.items() if name.startswith('Receipt ')]
-    if shortages and 'Supplier' not in bad:
-        return ('Confirm delivery','Receiving',
+    if shortages and not any(k.startswith('Reading') and k.endswith(('.po','.receipt')) for k in bad):
+        return ('Ask receiving','Receiving',
                 '. '.join(shortages)+'. Confirm the physical count and update the receipt if necessary.')
     if r.get('ambiguous_links'):
         return ('Confirm order','Procurement',
                 '. '.join(r['ambiguous_links'])+'. Confirm the applicable order and receipt for each line.')
+    return open_record_question(r,bad)
 
 
 def update_assignment(r,now):

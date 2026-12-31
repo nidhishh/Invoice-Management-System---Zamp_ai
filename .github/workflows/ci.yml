@@ -40,3 +40,4 @@ jobs:
           python scripts/eval_rules.py
           python scripts/eval_sheets.py
           python scripts/eval_investigator.py
+          python scripts/eval_outcomes.py

@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 # Package-qualified imports and centralized samples path for the src/ layout.
 from zamp_ap.paths import SAMPLES_DIR
 from zamp_ap.procurement import D, balances, money
-from zamp_ap.rules import refresh, cash
+from zamp_ap.rules import refresh, cash, internal_issue, routing_verified
 from zamp_ap import advances
 
 DEFAULTS=dict(strict=False,limit=25000,finance=100000)
@@ -91,10 +91,21 @@ def issue(r):
         return ('Verify round-off','AP','Confirm the printed amount against the PDF.')
     if 'Procurement sync' in bad: return ('Refresh source','Procurement','The purchasing source is stale or unavailable. Restore the connection and sync before approval.')
     if r.get('link_hold'): return ('Match reply','AP','The reply has no unique parent. Check the thread and supplier before linking it.')
-    if any(k.startswith(('Reading','Dual-reader')) for k in bad): return ('Verify reading','AP','The readers could not verify every field. Check the highlighted source before correcting a transcription.')
-    if any(k.endswith('Net price') for k in bad):
-        row=next(x for i,x in enumerate(r['comparison'],1) if any(k.startswith(f'Line {i} ') and k.endswith('Net price') for k in bad))
-        return ('Verify rate','Supplier',f"Billed {cash(money(row['net_rate']))} vs agreed {cash(money(row['po_rate']))} per unit before GST. Ask the supplier for a correction or supporting terms.")
+    # A verified discrepancy can be investigated while unrelated readings remain on hold.
+    # Do not substitute an inferred order when a printed reference is still uncertain.
+    trusted=routing_verified(r)
+    if trusted:
+        for i,row in enumerate(r.get('comparison',[]),1):
+            if f'Line {i} · Net price' not in bad: continue
+            if ('Currency' in bad or f'Line {i} · Extension' in bad or
+                    any(f'Reading · {i}.{k}' in bad for k in ('po','receipt'))):
+                continue
+            return ('Verify rate','Supplier',f"Line {i}: {cash(row['delta'])} difference before GST. Billed {cash(money(row['net_rate']))} vs agreed {cash(money(row['po_rate']))} per unit before GST. Ask the supplier for a correction or supporting terms.")
+        if r.get('status')=='Needs review':
+            assignment=internal_issue(r)
+            if assignment: return assignment
+    if not trusted or any(k.startswith(('Reading','Dual-reader')) for k in bad):
+        return ('Verify reading','AP','The readers could not verify every field. Check the highlighted source before correcting a transcription.')
     if any(k.endswith('Order and receipt') or k.startswith('Receipt ') for k in bad):
         if r.get('records',{}).get('orders'):
             return ('Ask receiving','Receiving','The receipt does not uniquely support the billed quantity. Ask the warehouse to confirm the count and GRN.')

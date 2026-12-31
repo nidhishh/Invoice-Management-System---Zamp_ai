@@ -46,6 +46,31 @@ class RecoveryTests(TestCase):
         self.assertEqual(self.run['status'],'Needs review')
         self.assertEqual(self.fields['recovery_steps'][0]['result'],'unavailable')
 
+    def test_crop_cannot_clear_register_collision(self):
+        self.run['id_pools']={'identity':['SYN-MD01','SYN-MDO1']}
+        self.fields['evidence']['identity'].update(value='SYN-MD01',verified=False)
+        def read(raw,fields,rows,deadline):
+            fields['evidence']['identity']['verified']=True
+        with patch.object(recovery.gstin_ocr,'recover',side_effect=read) as crop:
+            self.resolve()
+            crop.assert_called_once()
+        self.assertFalse(self.fields['evidence']['identity']['verified'])
+
+    def test_photo_box_maps_back_to_paper(self):
+        from PIL import Image, ImageDraw
+        from zamp_ap import reader
+        im=Image.new('L',(400,500),255)
+        self.assertIsNone(reader._paper_corners(im))
+        draw=ImageDraw.Draw(im)
+        draw.rectangle((12,12,388,488),fill=20)
+        draw.polygon([(40,63),(57,438),(361,442),(350,42)],fill=235)
+        quad=reader._paper_corners(im)
+        self.assertTrue(quad)
+        f=dict(page=1,box=[0,0,1,1])
+        reader.restore_photo_boxes(dict(evidence={'identity':f}),[],{1:quad})
+        for actual,expected in zip(f['box'],(.10,.084,.903,.884)):
+            self.assertAlmostEqual(actual,expected,delta=.01)
+
     def test_skip_existing_review(self):
         self.run['status']='Needs review'
         self.fields['evidence']['1.description']['quote']='Reviewer transcription'

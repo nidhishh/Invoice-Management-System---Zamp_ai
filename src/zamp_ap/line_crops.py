@@ -98,7 +98,7 @@ def _apply(fields, rows, xs, ys, width, height):
     for i, row in enumerate(rows[1:], 1):
         values = {k: row[names.index(k)] for k in keys|taxes}
         group = {k: fields['evidence'][f'{i}.{k}'] for k in keys}
-        if any(f['page'] != 1 or (f['verified'] and not
+        if any(f['page'] != 1 or (f['verified'] and f.get('box') and not
                ys[i] < height*reader.mid(f['box'], 1) < ys[i+1]) for f in group.values()):
             continue
         # Require independent row identification even if no words in the
@@ -135,7 +135,7 @@ def recover(raw, fields, rows, deadline, *, render_scale=2.8):
     if not tess:
         return
     try:
-        clean, _ = reader.preprocess_scan(reader.render(raw, 0, render_scale))
+        clean, _ = reader.preprocess_scan(reader.render(raw, 0, render_scale), quad=fields.get('photo_quads',{}).get(1))
         img = Image.open(io.BytesIO(clean))
         grid = _grid(img, headers[0]*img.height, count)
         if not grid:

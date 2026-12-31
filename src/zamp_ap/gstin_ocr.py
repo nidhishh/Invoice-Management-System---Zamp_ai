@@ -86,7 +86,7 @@ def recover(raw, fields, rows, deadline):
     if not regions or not tess or time.monotonic()+3 >= deadline:
         return
     try:
-        clean, _ = reader.preprocess_scan(reader.render(raw, 0, 2.8))
+        clean, _ = reader.preprocess_scan(reader.render(raw, 0, 2.8), quad=fields.get('photo_quads',{}).get(1))
         img = Image.open(io.BytesIO(clean))
         for role, field in pending.items():
             original, box = regions[role]

@@ -82,7 +82,7 @@ def recover(raw, fields, ocr_rows, deadline):
             bounds = [left, max(0, y-.0025), min(1, u+.008), min(1, v+.0025)]
             try:
                 if image is None:
-                    data, _ = reader.preprocess_scan(reader.render(raw, start['page']-1, 2.8))
+                    data, _ = reader.preprocess_scan(reader.render(raw, start['page']-1, 2.8), quad=fields.get('photo_quads',{}).get(start['page']))
                     image = Image.open(io.BytesIO(data))
                 text = _crop(image, bounds, tess, deadline)
             except (ValueError, OSError, subprocess.SubprocessError):

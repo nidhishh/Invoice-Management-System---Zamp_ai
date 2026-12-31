@@ -193,10 +193,70 @@ def find_tesseract():
         if os.path.isfile(path): return path
     return None
 
-def preprocess_scan(img_bytes):
+def _paper_corners(im):
+    """Find four straight paper edges surrounded by a dark photographic background."""
+    from PIL import Image, ImageOps, ImageFilter
+    from statistics import linear_regression, median
+    small=im.resize((400,500)).filter(ImageFilter.MedianFilter(5))
+    def edge(img):
+        w,h=img.size
+        pix=img.load()
+        hits=[]
+        for x in range(w//5,4*w//5,3):
+            y=next((y for y in range(h//5) if pix[x,y]<90),None)
+            if y is None: continue
+            z=next((z for z in range(y,h//4) if pix[x,z]>115),None)
+            if z and z-y>=2: hits.append((x/w,z/h))
+        if len(hits)<w*.12: return
+        fit=linear_regression(*zip(*hits))
+        if abs(fit.slope)>.18 or median(abs(fit.slope*x+fit.intercept-y) for x,y in hits)>.004: return
+        return fit
+    top=edge(small)
+    if not top: return
+    bottom=edge(ImageOps.flip(small))
+    left=edge(small.transpose(Image.Transpose.TRANSPOSE))
+    right=edge(ImageOps.mirror(small).transpose(Image.Transpose.TRANSPOSE))
+    if not all((bottom,left,right)): return
+    def cross(horizontal,vertical,right_edge,bottom_edge):
+        a,b=horizontal
+        c,d=vertical
+        if right_edge: c,d=-c,1-d
+        if bottom_edge: a,b=-a,1-b
+        x=(c*b+d)/(1-a*c)
+        return x,a*x+b
+    quad=[cross(top,left,False,False),cross(bottom,left,False,True),
+          cross(bottom,right,True,True),cross(top,right,True,False)]
+    if all(abs(x-i)<.22 and abs(y-j)<.22 and 0<=x<=1 and 0<=y<=1
+           for (x,y),(i,j) in zip(quad,[(0,0),(0,1),(1,1),(1,0)])):
+        return quad
+
+
+def restore_photo_boxes(fields,ocr_rows,quads):
+    """Undo the bilinear OCR transform for the original PDF viewer."""
+    for field in [*fields['evidence'].values(),*ocr_rows]:
+        quad=quads.get(field.get('page'))
+        if not quad: continue
+        for key in ('box','tax_box'):
+            if not field.get(key): continue
+            x,y,u,v=field[key]
+            points=[]
+            for a,b in ((x,y),(x,v),(u,y),(u,v)):
+                weights=((1-a)*(1-b),(1-a)*b,a*b,a*(1-b))
+                points.append([sum(w*t for w,t in zip(weights,axis)) for axis in zip(*quad)])
+            xs,ys=zip(*points)
+            field[key]=[min(xs),min(ys),max(xs),max(ys)]
+
+
+def preprocess_scan(img_bytes, *, quad=None):
     """Grayscale, autocontrast, and auto-deskew small tilts (-1.5° to +1.5°) before Tesseract OCR."""
     from PIL import Image, ImageOps
     img=Image.open(io.BytesIO(img_bytes)).convert('L')
+    if quad:
+        coords=[v*s for corner in quad for v,s in zip(corner,img.size)]
+        img=img.transform(img.size,Image.Transform.QUAD,coords,Image.Resampling.BICUBIC)
+        buf=io.BytesIO()
+        ImageOps.autocontrast(img,cutoff=1).save(buf,format='PNG')
+        return buf.getvalue(),0
     img=ImageOps.autocontrast(img,cutoff=1)
     # Downsample for fast projection-variance tilt estimation.
     tw=400
@@ -715,12 +775,18 @@ def scan_ocr_pages(raw,count,deadline=None):
     if not tess: return dict(rows=[],clean_pages={})
     rows=[]
     clean_pages={}
+    quads={}
     for idx in range(count):
         left=(deadline-time.monotonic()) if deadline else 25
         if left<=0.5: break
         try:
             img_bytes=render(raw,idx,scale=2.4,fmt='PNG')
-            clean,_angle=preprocess_scan(img_bytes)
+            quad=_paper_corners(Image.open(io.BytesIO(img_bytes)).convert('L'))
+            if quad:
+                img_bytes=render(raw,idx,scale=2.8,fmt='PNG')
+                quad=_paper_corners(Image.open(io.BytesIO(img_bytes)).convert('L'))
+                if quad: quads[idx+1]=quad
+            clean,_angle=preprocess_scan(img_bytes,quad=quad)
             clean_pages[idx+1]=clean
             width,height=Image.open(io.BytesIO(clean)).size
             out=subprocess.run([tess,'stdin','stdout','--psm','6','tsv'],input=clean,capture_output=True,
@@ -741,7 +807,7 @@ def scan_ocr_pages(raw,count,deadline=None):
                 rows.append((idx+1,' '.join(t for t,_ in cells),cells))
         except (OSError,subprocess.SubprocessError,ValueError):
             continue
-    return dict(rows=rows,clean_pages=clean_pages)
+    return dict(rows=rows,clean_pages=clean_pages,quads=quads)
 
 def scan_anchor_text(raw,page=0,deadline=None):
     """Compatibility helper returning plain OCR text for a single scanned page."""
@@ -1041,9 +1107,85 @@ def _ruled_table_cells(clean_png,line_count,deadline=None):
                    if line_crops._grid(img,(a+b)//2,line_count)),None)
         if not grid: return None
         spaced,stride=line_crops._spaced(img,*grid)
-        return line_crops._ocr(spaced,stride,grid[0],3,tess,time.monotonic()+min(10,left))
+        grid_rows=line_crops._ocr(spaced,stride,grid[0],3,tess,time.monotonic()+min(10,left))
+        xs,ys=grid
+        return grid_rows,[x/img.width for x in xs],[y/img.height for y in ys]
     except (OSError,ValueError,TimeoutError,subprocess.SubprocessError):
         return None
+
+def tag_scan_taxable(fields, rows):
+    """Re-evaluate a scan after blind recovery, without replacing tax evidence from crops."""
+    from zamp_ap.procurement import money
+    evidence=fields['evidence']
+    count=fields['count']
+    def dec(val):
+        try:
+            d=Decimal(val)
+            return d if d.is_finite() else None
+        except Exception: return None
+    net_ok=evidence['net']['verified'] and dec(evidence['net']['value']) is not None
+    gross_ok=evidence['gross']['verified'] and dec(evidence['gross']['value']) is not None
+    if count and net_ok and gross_ok and money(dec(evidence['gross']['value']))>money(dec(evidence['net']['value'])):
+        net_paise=money(dec(evidence['net']['value']))
+        gross_paise=money(dec(evidence['gross']['value']))
+        has_incl=any(str(evidence[f'{i}.basis']['value']).strip().lower()=='incl' for i in range(1,count+1))
+        matched_taxable=valid_rows=line_sum=0
+        for i in range(1,count+1):
+            if not all(evidence[f'{i}.{k}']['verified'] for k in ('qty','rate','gross')): continue
+            q,rt,pct,lg=[dec(evidence[f'{i}.{k}']['value']) for k in ('qty','rate','percent','gross')]
+            if None in (q,rt,lg) or q<=0 or rt<=0 or lg<=0: continue
+            valid_rows+=1
+            line_sum+=money(lg)
+            if pct is not None and pct>0 and money(q*rt)==money(lg): matched_taxable+=1
+        if (not has_incl and valid_rows and matched_taxable*2>=valid_rows
+                and abs(line_sum-net_paise)<abs(line_sum-gross_paise)):
+            for i in range(1,count+1):
+                if evidence[f'{i}.gross']['verified'] and not evidence[f'{i}.gross'].get('amount_kind'):
+                    evidence[f'{i}.gross']['amount_kind']='taxable'
+                    evidence[f'{i}.gross'].setdefault('line_taxes',{})
+
+
+def _union_box(boxes):
+    boxes=[b for b in boxes if b]
+    if boxes:
+        return [min(b[0] for b in boxes),min(b[1] for b in boxes),
+                max(b[2] for b in boxes),max(b[3] for b in boxes)]
+
+
+def _scan_anchor(rows,key,value,pool=()):
+    """Locate a *previously verified* field. This function never grants verification."""
+    labels={'net':r'\b(?:taxable|sub\s*total|net)\b',
+            'gross':r'\b(?:grand\s*total|invoice\s*total|total\s*due|gross)\b',
+            'tax':r'\b(?:tax|[ics]?gst)\b'}
+    candidates=[]
+    for pg,text,cells in rows:
+        if not cells: continue
+        if key=='date' and not re.search(r'\d{2}',text): continue
+        box=locate(cells,value,key,{})
+        if not box and key=='currency' and value.upper() in ('INR','USD'):
+            cue=r'\b(?:INR|RS\.?|RUPEES|GSTIN|CGST|SGST|IGST)\b|₹' if value.upper()=='INR' else r'\bUSD\b|\$'
+            box=next((b for word,b in cells if re.search(cue,word,re.I)),None)
+        if not box and key in ('identity','buyer','invoice','po','receipt'):
+            # Tighten the highlight to the OCR token(s), including split IDs.
+            if not _id_in_text(value,text,pool): continue
+            for size in range(1,min(len(cells),2*len(tokens(value))+1)+1):
+                for i in range(len(cells)-size+1):
+                    group=cells[i:i+size]
+                    if _id_in_text(value,' '.join(t for t,_ in group),pool):
+                        box=_union_box(b for _,b in group)
+                        break
+                if box: break
+        if not box and key=='supplier':
+            words=set(re.findall(r'[a-z0-9]+',value.lower()))-{'pvt','private','ltd','limited','llp','inc','corp','co','the','and'}
+            if words and words.issubset(re.findall(r'[a-z0-9]+',text.lower())):
+                box=_union_box(b for t,b in cells if words.intersection(re.findall(r'[a-z0-9]+',t.lower())))
+        if box:
+            # A one-line invoice may repeat the same amount in the grid and the totals.
+            if key in labels and re.search(labels[key],text,re.I):
+                return pg,box
+            candidates.append((pg,box))
+    return candidates[0] if candidates else (None,None)
+
 
 def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=(),known_buyers=(),deadline=None):
     """Fail-closed independent OCR grounding for scanned PDFs with column-bound 1-to-1 row checks."""
@@ -1079,9 +1221,16 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
             evidence[prefix+k]=dict(value=v,page=page or 1,quote=str(quote or ''),box=None,
                                     verified=False,source='Model-read · unconfirmed' if v else 'Missing')
 
-    def confirm(fld,source='OCR + Gemini'):
-        fld['verified']=True
-        fld['source']=source
+    def confirm(fld,source='OCR + Gemini',box=None,page=None):
+        fld.update(verified=True,source=source)
+        # Legacy plain text creates synthetic positions only for matching.
+        if scan_ocr and box and page:
+            fld.update(box=box,page=page)
+
+    def confirm_header(key,pool=()):
+        fld=evidence[key]
+        pg,box=_scan_anchor(ocr_rows,key,fld['value'],pool)
+        confirm(fld,box=box,page=pg)
 
     # 1. Independent Header & Totals Grounding.
     if has_ocr:
@@ -1090,7 +1239,7 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
         inv_chunks=re.findall(r'[A-Z0-9]+',inv_val.upper())
         if inv_chunks:
             pat=r'(?<![A-Z0-9])'+r'[\s\-/.:]*'.join(map(re.escape,inv_chunks))+r'(?![A-Z0-9])'
-            if re.search(pat,upper): confirm(evidence['invoice'])
+            if re.search(pat,upper): confirm_header('invoice')
         # Invoice date
         wanted_date=_normalize_date(evidence['date']['value'])
         if wanted_date:
@@ -1105,7 +1254,7 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
                         if idx+span>len(words): continue
                         d=_normalize_date(' '.join(words[idx:idx+span]))
                         if d: parsed.add(d)
-            if wanted_date in parsed: confirm(evidence['date'])
+            if wanted_date in parsed: confirm_header('date')
         # Supplier legal name
         sup_val=evidence['supplier']['value']
         if sup_val:
@@ -1115,20 +1264,20 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
             ocr_words=set(re.findall(r'[a-z0-9]+',raw_text.lower()))
             ocr_flat=re.sub(r'[^a-z0-9]','',raw_text.lower())
             if core and (all(w in ocr_words for w in core) or ''.join(core) in ocr_flat):
-                confirm(evidence['supplier'])
+                confirm_header('supplier')
         # Supplier ID (identity) and Buyer ID (buyer) — exact OCR OR Mod-36 checksum + unique vendor/buyer guard.
         if _id_in_text(evidence['identity']['value'],raw_text,known_vendors):
-            confirm(evidence['identity'])
+            confirm_header('identity',known_vendors)
         if _id_in_text(evidence['buyer']['value'],raw_text,known_buyers):
-            confirm(evidence['buyer'])
+            confirm_header('buyer',known_buyers)
         # Currency cue on scan
         cur=evidence['currency']['value'].upper()
         if cur=='INR' and re.search(r'\b(?:INR|RS\.?|RUPEES|GSTIN|CGST|SGST|IGST)\b|₹',raw_text,re.I):
-            confirm(evidence['currency'])
+            confirm_header('currency')
         elif cur=='USD' and ('$' in raw_text or re.search(r'\bUSD\b',raw_text,re.I)):
-            confirm(evidence['currency'])
+            confirm_header('currency')
         elif cur and re.search(r'\b'+re.escape(cur)+r'\b',upper):
-            confirm(evidence['currency'])
+            confirm_header('currency')
         # Monetary totals (net, gross, and optional tax)
         ocr_paise=set()
         for m in re.findall(r'(?<![0-9])(\d{1,3}(?:,\s?\d{2,3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?![0-9])',raw_text):
@@ -1138,7 +1287,7 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
             val=evidence[key]['value']
             if val:
                 try:
-                    if money(Decimal(val)) in ocr_paise: confirm(evidence[key])
+                    if money(Decimal(val)) in ocr_paise: confirm_header(key)
                 except Exception: pass
 
     # 2. Detect table columns per page & extract unique explicitly labelled header PO/GRN references.
@@ -1232,7 +1381,7 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
         if best is not None:
             idx=best[1]
             used_rows.add(idx)
-            _,text,cells=ocr_rows[idx]
+            pg,text,cells=ocr_rows[idx]
             reserved=_serial_indices(cells,centers)
             wrap=wrap_text(idx)
             used_cells=set()
@@ -1245,16 +1394,24 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
                 if hit is not None:
                     used_cells.update(hit)
                     if fld_name=='code' and hit: code_x=mid(cells[hit[0]][1])
-                    confirm(fld)
+                    boxes=[cells[j][1] for j in hit]
+                    if fld_name=='description':
+                        # Description matching may span the next text-only row.
+                        words=set(re.findall(r'[a-z0-9]{3,}',fld['value'].lower()))
+                        desc_cells=cells+ocr_rows[idx+1][2] if wrap else cells
+                        boxes=[b for t,b in desc_cells if words.intersection(re.findall(r'[a-z0-9]+',t.lower()))]
+                    confirm(fld,box=_union_box(boxes),page=pg)
         # Header-level PO / GRN inheritance: ONLY when exactly one explicitly labelled ref exists above the table.
         po_fld=evidence[prefix+'po']
         if po_fld['value'] and not po_fld['verified'] and unique_header_po:
             if re.sub(r'[^A-Z0-9]','',po_fld['value'].upper())==unique_header_po:
-                confirm(po_fld,'Header OCR + Gemini')
+                pg,box=_scan_anchor(ocr_rows[:first_table_idx],'po',po_fld['value'])
+                confirm(po_fld,'Header OCR + Gemini',box=box,page=pg)
         rec_fld=evidence[prefix+'receipt']
         if rec_fld['value'] and not rec_fld['verified'] and unique_header_receipt:
             if re.sub(r'[^A-Z0-9]','',rec_fld['value'].upper())==unique_header_receipt:
-                confirm(rec_fld,'Header OCR + Gemini')
+                pg,box=_scan_anchor(ocr_rows[:first_table_idx],'receipt',rec_fld['value'])
+                confirm(rec_fld,'Header OCR + Gemini',box=box,page=pg)
 
     # 4. Targeted Ruled-Table Cell Fallback (~0.5s) ONLY when core line fields remain unverified (strict 1-to-1 grid rows).
     needs_grid=[i for i in range(1,len(lines)+1) if any(
@@ -1274,7 +1431,8 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
             if pg not in grid_cache:
                 pg_line_count=sum(1 for j in range(1,len(lines)+1) if (evidence[f'{j}.code']['page'] or evidence[f'{j}.gross']['page'] or 1)==pg)
                 grid_cache[pg]=_ruled_table_cells(clean_pages[pg],pg_line_count,deadline=deadline)
-            grid_rows=grid_cache[pg]
+            if not grid_cache[pg]: continue
+            grid_rows,xs,ys=grid_cache[pg]
             if not grid_rows or len(grid_rows)<2: continue
             col_names=[col_map.get(c.strip(' .|:;‘’"\'`').lower()) for c in grid_rows[0]]
             # Match every line on this page 1-to-1 to an unused physical grid row so duplicate model lines cannot reuse a row.
@@ -1329,40 +1487,20 @@ def verify_scan(result,page_count,header_ocr=None,*,scan_ocr=None,known_vendors=
                     wds=[w for w in re.findall(r'[a-z0-9]+',fld['value'].lower()) if len(w)>=3]
                     cws=set(re.findall(r'[a-z0-9]+',cell_txt.lower()))
                     ok=bool(wds and sum(1 for w in wds if w in cws)>=max(1,(len(wds)+1)//2))
-                if ok: confirm(fld,'Ruled cell OCR + Gemini')
+                if ok:
+                    # row_vals keeps the final column if a label repeats.
+                    col=len(col_names)-1-col_names[::-1].index(k)
+                    confirm(fld,'Ruled cell OCR + Gemini',[xs[col],ys[r_idx],xs[col+1],ys[r_idx+1]],pg)
 
-    # 5. Detect Taxable + GST line tables ONLY from independently OCR-verified line & header amounts.
-    def dec(val):
-        try:
-            d=Decimal(val)
-            return d if d.is_finite() else None
-        except Exception: return None
-    net_ok=evidence['net']['verified'] and dec(evidence['net']['value']) is not None
-    gross_ok=evidence['gross']['verified'] and dec(evidence['gross']['value']) is not None
-    if lines and net_ok and gross_ok and money(dec(evidence['gross']['value']))>money(dec(evidence['net']['value'])):
-        net_paise=money(dec(evidence['net']['value']))
-        gross_paise=money(dec(evidence['gross']['value']))
-        has_incl=any(str(evidence[f'{i}.basis']['value']).strip().lower()=='incl' for i in range(1,len(lines)+1))
-        matched_taxable=valid_rows=line_sum=0
-        for i in range(1,len(lines)+1):
-            if not all(evidence[f'{i}.{k}']['verified'] for k in ('qty','rate','gross')): continue
-            q,rt,pct,lg=[dec(evidence[f'{i}.{k}']['value']) for k in ('qty','rate','percent','gross')]
-            if None in (q,rt,lg) or q<=0 or rt<=0 or lg<=0: continue
-            valid_rows+=1
-            line_sum+=money(lg)
-            if pct is not None and pct>0 and money(q*rt)==money(lg): matched_taxable+=1
-        if (not has_incl and valid_rows and matched_taxable*2>=valid_rows
-                and abs(line_sum-net_paise)<abs(line_sum-gross_paise)):
-            for i in range(1,len(lines)+1):
-                if evidence[f'{i}.gross']['verified']:
-                    evidence[f'{i}.gross'].update(amount_kind='taxable',line_taxes={})
+    result_fields=dict(evidence=evidence,components=other,count=len(lines))
+    tag_scan_taxable(result_fields,ocr_rows)
 
     # 6. Multi-page coverage check: every scanned page must contribute verified evidence.
     covered={f['page'] for f in evidence.values() if f['verified'] and f['page']}
     missing=set(range(1,page_count+1))-covered
     if missing:
         other.append('Unverified PDF pages '+', '.join(map(str,sorted(missing)))+'. Check for omitted items or separate invoices.')
-    return dict(evidence=evidence,components=other,count=len(lines))
+    return result_fields
 
 def extract_financials(ocr_rows):
     """Extract only financial numbers (charges, subtotals, totals, account balances) from OCR lines."""

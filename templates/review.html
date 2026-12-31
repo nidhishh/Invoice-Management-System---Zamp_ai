@@ -60,6 +60,7 @@
 {% set failed=findings|map(attribute='name')|list %}
 {% set source_missing='Procurement sync' in failed %}
 {% set supplier_missing='Supplier' in failed and not r.internal_assignment and r.vendor_status!='suspended' %}
+{% if supplier_missing %}{% set vm=review_ui.vendor_matches(r, s.data.Vendors) %}{% endif %}
 <div class="invoice-totals">
 {% for label,value,state in review_ui.amount_summary(r) %}
 {# Use alias "total" instead of raw key "gross" in the top review panel to keep internal jargon out of the panel HTML. #}
@@ -103,8 +104,13 @@
 {% elif link %}<h3>The invoice has no PO number</h3><p>Only {{link.po}} covers all {{link.qty}} units on this invoice. Receipt {{link.receipt}} shows {{link.available}} units received but not yet billed.</p>
 {% elif case.steps and case.steps|selectattr('tool','equalto','search_pos')|list and task.target=='Procurement' %}<h3>Confirm the purchase order</h3><p>{{case.reason}}</p>
 {% elif r.status=='Needs review' and supplier_missing %}
+{% if vm.has_exact_unverified %}
+<h3>Confirm supplier reading on PDF</h3>
+<p>{% if vm.candidates[0].name_exact %}{{e.supplier.value}} ({{e.identity.value}}){% else %}GSTIN {{e.identity.value}}{% endif %} matches your vendor register, but the scan reading needs confirmation against the PDF.</p>
+{% else %}
 <h3>Supplier could not be matched</h3>
 <p>Compare {{e.supplier.value or 'the printed name'}} and {{e.identity.value or 'the supplier ID'}} with the vendor register.</p>
+{% endif %}
 {% elif r.round_review and not r.round_verified %}<h3>Verify the round-off</h3><p>{{r.round_review.claim}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Limit &plusmn;&#8377;1</p>
 {% elif diag_issues and task.target=='AP' %}
 <h3>Check the printed values</h3>
@@ -114,7 +120,7 @@
 </div></div>
 {# Inline right-pane Supplier Verification Panel: keeps the left PDF Light-Table 100% unobstructed while comparing against the loaded Vendor Register. #}
 {% if active and not task.waiting and supplier_missing %}
-{% set vm=review_ui.vendor_matches(r, s.data.Vendors) %}
+{% set sv_field=vm.exact_unverified_field if vm.has_exact_unverified else 'identity' %}
 <section class="sv-panel" id="supplier-verify-panel" aria-label="Verify supplier against vendor register" hidden>
 <div class="sv-head">
 <div class="sv-head-title">
@@ -124,18 +130,25 @@
 <button type="button" class="sv-close" data-sv-close aria-label="Close supplier verification panel">{{icon('x',15)}}</button>
 </div>
 <div class="sv-body">
-<div class="sv-printed" id="sv-printed-anchor" data-locate="{{'identity' if e.get('identity') and e.identity.box else 'supplier'}}" title="Click to highlight supplier GSTIN on PDF">
+<div class="sv-printed" id="sv-printed-anchor" data-locate="{{sv_field}}" title="Check the printed supplier details on the PDF">
 <div>
-<small>Read from source PDF (highlighted on left)</small>
+<small>Read from source PDF</small>
 <b>{{e.supplier.value or 'Supplier name missing'}}</b>
 </div>
 <span class="sv-gstin-pill">{{e.identity.value or 'ID missing'}}</span>
 </div>
-{% if vm.has_close_match %}
+{% if vm.has_exact_unverified %}
+<div class="sv-diagnosis is-exact">
+<div>
+<strong>Exact match in vendor register — confirm PDF reading</strong>
+<p>Check the printed {{'GSTIN' if sv_field=='identity' else 'supplier name'}} on the PDF before confirming. The register alone cannot verify the scan.</p>
+</div>
+</div>
+{% elif vm.has_close_match %}
 <div class="sv-diagnosis is-typo">
 <div>
 <strong>Possible GSTIN or name typo detected</strong>
-<p>A close approved vendor exists in your register. Compare the highlighted PDF on the left, then click <b>Use this GSTIN</b> below.</p>
+<p>Compare the PDF with the vendor details below. Use a registered GSTIN only if it matches the printed value.</p>
 </div>
 </div>
 {% else %}
@@ -163,7 +176,8 @@
 {% if v.is_close %}<span class="sv-hint-chip">{{v.hint}}</span>{% endif %}
 </div>
 </div>
-<button type="button" class="{{'sv-pick-primary' if v.is_close else 'secondary sv-pick-btn'}}" data-pick-gstin="{{v.identity_reference}}" data-pick-name="{{v.legal_name}}">{{'Use this GSTIN' if v.is_close else 'Use GSTIN'}}</button>
+{% set exact_pick=v.is_exact_id and vm.has_exact_unverified %}
+<button type="button" class="{{'sv-pick-primary' if v.is_close else 'secondary sv-pick-btn'}}" data-pick-gstin="{{v.identity_reference}}" data-pick-name="{{v.legal_name}}" data-pick-field="{{sv_field if exact_pick else 'identity'}}" data-pick-exact="{{1 if exact_pick else 0}}" {% if v.status|lower!='approved' %}disabled{% endif %}>{{'Confirm printed value' if exact_pick else 'Use this GSTIN' if v.is_close else 'Use GSTIN'}}</button>
 </div>
 {% else %}
 <div class="sv-vendor-row"><span class="muted text-xs">No vendors loaded in this workspace.</span></div>
@@ -172,18 +186,18 @@
 </div>
 {% if actor=='AP executive' %}
 <details class="sv-correct-box" id="sv-correct-details" {% if vm.has_close_match %}open{% endif %}>
-<summary>Edit printed GSTIN or supplier name (if PDF was misread)</summary>
+<summary>{{'Confirm printed supplier details' if vm.has_exact_unverified else 'Edit printed GSTIN or supplier name (if PDF was misread)'}}</summary>
 <form class="sv-correct-form" method="post" action="/claims/{{r.id}}/corrections">{{hidden(r)}}
-<input type="hidden" name="page" value="{{e.identity.page if e.get('identity') and e.identity.page else 1}}">
+<input type="hidden" name="page" value="{{e[sv_field].page or 1}}">
 <div class="sv-form-row">
 <select name="field" aria-label="Supplier field to correct" data-sv-field>
-<option value="identity" data-sv-init="{{e.identity.value or ''}}">Supplier GSTIN / ID</option>
-<option value="supplier" data-sv-init="{{e.supplier.value or ''}}">Supplier Legal Name</option>
+<option value="identity" data-sv-page="{{e.identity.page or 1}}" data-sv-init="{{e.identity.value or ''}}" {% if sv_field=='identity' %}selected{% endif %}>Supplier GSTIN / ID</option>
+<option value="supplier" data-sv-page="{{e.supplier.page or 1}}" data-sv-init="{{e.supplier.value or ''}}" {% if sv_field=='supplier' %}selected{% endif %}>Supplier Legal Name</option>
 </select>
-<input type="text" name="value" required class="mono" value="{{e.identity.value or ''}}" placeholder="Verified value from PDF" data-sv-value>
+<input type="text" name="value" required class="mono" value="{{e[sv_field].value or ''}}" placeholder="Verified value from PDF" data-sv-value>
 </div>
 <input type="text" name="reason" required placeholder="Reason for correction" data-sv-reason>
-<label class="sv-check"><input type="checkbox" name="confirmed" required data-sv-confirm><span>I verified this value directly against the highlighted PDF on the left</span></label>
+<label class="sv-check"><input type="checkbox" name="confirmed" required data-sv-confirm><span>I verified this value directly against the source PDF</span></label>
 <div class="actions"><button class="btn-approve primary">Save correction &amp; recheck</button></div>
 </form>
 </details>

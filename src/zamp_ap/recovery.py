@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import subprocess
 import time
 
-from zamp_ap import gstin_ocr, line_crops, rules, summary_crops, tax_strip
+from zamp_ap import gstin_ocr, line_crops, reader, rules, summary_crops, tax_strip
 
 
 def next_tool(failed, tried):
@@ -37,9 +37,11 @@ def resolve(state, run, raw, fields, rows, ocr_rows, deadline):
     tools = dict(gstin=gstin_ocr.recover, table=line_crops.recover,
                  tax_columns=tax_strip.recover, summary=summary_crops.recover,
                  table_rescan=line_crops.recover)
+    failed = failures()
+    if not next_tool(failed, set()):
+        return
     history = fields['recovery_steps'] = []
     tried = set()
-    failed = failures()
     while len(tried) < len(tools):
         name = next_tool(failed, tried)
         if not name: break
@@ -58,12 +60,20 @@ def resolve(state, run, raw, fields, rows, ocr_rows, deadline):
             step['result']='unavailable'
             fields['components'].append('Evidence recovery incomplete. Review the PDF internally.')
             break
+        if name=='gstin':
+            # A successful crop cannot override a 0/O register collision.
+            for key,pool in run.get('id_pools',{}).items():
+                value=before[key]['value']
+                if not reader._id_in_text(value,value,pool):
+                    fields['evidence'][key]=before[key]
         changed = []
         for key, old in before.items():
             new = fields['evidence'][key]
             if old['value'] != new['value'] or old['page'] != new['page']:
                 raise ValueError('Recovery must preserve the original field and page')
             if old != new: changed.append(key)
+        if changed and trial.get('verification_mode') == 'math_erp':
+            reader.tag_scan_taxable(fields, rows)
         current = failures()
         step.update(result='rechecked', changed=changed, resolved=sorted(failed-current),
                     remaining=sorted(current))
