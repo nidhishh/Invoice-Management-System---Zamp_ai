@@ -84,8 +84,8 @@ class ReviewDisplay(unittest.TestCase):
                     run = state['runs'][rid]
                     vendor = state['data']['Vendors'][0]
                     vendor.update(legal_name='Bharat Industries LLP', identity_reference='24KEVCV6781Q1ZJ')
-                    run['evidence']['identity'].update(value=vendor['identity_reference'], verified=pending!='identity')
-                    run['evidence']['supplier'].update(value=vendor['legal_name'].upper(), verified=False)
+                    run['evidence']['identity'].update(value=vendor['identity_reference'], verified=pending!='identity', page=1)
+                    run['evidence']['supplier'].update(value=vendor['legal_name'].upper(), verified=False, page=1)
                     app.refresh(state)
                     vm = vendor_matches(run, state['data']['Vendors'])
                     self.assertTrue(vm['has_exact_unverified'])
@@ -95,6 +95,9 @@ class ReviewDisplay(unittest.TestCase):
                     self.assertEqual(top['hint'], 'Matches vendor register · confirm PDF reading')
                 html = flow.client.get(page.url).text
                 self.assertIn('Confirm supplier reading on PDF', html)
+                label = 'GSTIN' if pending == 'identity' else 'supplier name'
+                self.assertIn(f'I verified the {label} on the PDF', html)
+                self.assertIn(f'name="field" value="{pending}"', html)
                 self.assertNotIn('Supplier could not be matched', html)
                 self.assertNotIn('GSTIN differs', html)
                 self.assertNotIn('Possible GSTIN or name typo detected', html)
@@ -111,3 +114,16 @@ class ReviewDisplay(unittest.TestCase):
         self.assertIn("b.matches('[data-supplier-panel]')", js)
         self.assertIn("b.matches('[data-pick-gstin]')", js)
 
+
+    def test_supplier_pair_requires_unique_approved_same_page_match(self):
+        from zamp_ap.review_ui import supplier_confirmation_page
+        vendor = dict(legal_name='Bharat Stores LLP', identity_reference='ID1', status='approved')
+        run = dict(status='Needs review', pages=2, evidence=dict(
+            supplier=dict(value='BHARAT STORES LLP', page=1, verified=False),
+            identity=dict(value='ID1', page=1, verified=False)))
+        self.assertEqual(supplier_confirmation_page(run, [vendor]), 1)
+        for vendors in ([], [vendor, vendor], [dict(vendor, status='suspended')],
+                        [dict(vendor, legal_name='Other Ltd')], [dict(vendor, identity_reference='ID2')]):
+            self.assertIsNone(supplier_confirmation_page(run, vendors))
+        run['evidence']['supplier']['page'] = 2
+        self.assertIsNone(supplier_confirmation_page(run, [vendor]))
