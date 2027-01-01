@@ -42,13 +42,65 @@ def reserve(s,r):
         r['followup']=job
         return job
 
-def deliver(job):
+def deliver_with_id(job):
+    """Send via Resend and distinguish provider acceptance (HTTP 2xx + id) from failure/timeout."""
     try:
         response=httpx.post('https://api.resend.com/emails',timeout=10,
             headers={'Authorization':'Bearer '+os.environ['RESEND_API_KEY'],'Idempotency-Key':job['token']},
             json={'from':os.environ['AP_FROM_EMAIL'],'to':[job['recipient']],
                   'reply_to':os.environ['GMAIL_ADDRESS'],'subject':'Invoice clarification [AP-'+job['token']+']',
                   'text':job['message']})
-        return response.is_success and bool(response.json().get('id'))
+        if not response.is_success:
+            return False, None
+        pid=response.json().get('id')
+        return bool(pid), str(pid) if pid else None
     except (httpx.HTTPError,ValueError,KeyError):
-        return False
+        return False, None
+
+def deliver(job):
+    """Backwards-compatible boolean wrapper around deliver_with_id()."""
+    ok,_=deliver_with_id(job)
+    return ok
+
+def provider_configured():
+    """Return True only when all required Resend + reply-to env vars and a safe recipient are set."""
+    address=os.getenv('DEMO_VENDOR_EMAIL','').strip().lower()
+    return (bool(re.fullmatch(r'[\w.+-]+@[\w.-]+',address))
+            and all(os.getenv(k) for k in ('RESEND_API_KEY','AP_FROM_EMAIL','GMAIL_ADDRESS')))
+
+def send_verification(s,r,message):
+    """Send a supplier verification email via Resend with retry-safe idempotency, or save a transparent draft.
+
+    Never auto-sends to an unverified inbound sender address, never fakes 'dispatched' without
+    provider acceptance, and reuses the same per-claim Idempotency-Key across timeout retries.
+    Returns (state, provider_id) where state is 'accepted', 'failed', 'draft', or 'duplicate'.
+    """
+    existing=(r.get('followup') or {}).get('state')
+    if existing in ('accepted','dispatched','sent_manually'):
+        return 'duplicate', (r.get('followup') or {}).get('provider_id')
+    tokens=s.setdefault('supplier_verification_tokens',{})
+    token=tokens.get(r['claim'])
+    if not token:
+        token=secrets.token_hex(16)
+        tokens[r['claim']]=token
+    msg=str(message or '').strip()[:4000]
+    if not provider_configured():
+        # Provider unavailable: keep an editable draft and never mark the invoice as waiting/sent.
+        r['followup']=dict(token=token,to='Supplier',state='draft',
+                           channel='Draft only (email provider not configured)',
+                           message=msg,time=intake.now(),next_check=None)
+        return 'draft', None
+    address=os.getenv('DEMO_VENDOR_EMAIL','').strip().lower()
+    job=dict(token=token,recipient=address,message=msg)
+    ok,pid=deliver_with_id(job)
+    if ok:
+        # Record provider acceptance separately from confirmed inbox delivery.
+        r['followup']=dict(token=token,to='Supplier',state='accepted',channel='Resend',
+                           provider_id=pid,recipient=address,message=msg,time=intake.now(),
+                           next_check=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat())
+        r['requested']=intake.now()
+        return 'accepted', pid
+    # Delivery failed or timed out: retain the exact same token for retry idempotency; do not set requested.
+    r['followup']=dict(token=token,to='Supplier',state='failed',channel='Resend',
+                       recipient=address,message=msg,time=intake.now(),next_check=None)
+    return 'failed', None

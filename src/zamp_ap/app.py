@@ -763,10 +763,12 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             r['requested']=now()
             r['events'].append([r['requested'],reviewer+' confirmed a supplier request was sent. Decision pending.'])
         elif action=='verify-supplier-email' and rid:
-            # States 1 & 2: when the human cannot confirm the printed identifier or it mismatches records,
-            # dispatch a structured verification request directly to the supplier and move to Waiting.
-            require(r['status']=='Needs review' and not r.get('child') and not r.get('requested'),
+            # States 1 & 2 (and insufficient_evidence/ambiguous): use real Resend delivery via supplier.send_verification()
+            # with retry-safe idempotency, or save an editable transparent draft when Resend is not configured.
+            require(r['status']=='Needs review' and not r.get('child'),
                     'Only open reviews can email the supplier for verification.')
+            require((r.get('followup') or {}).get('state') not in ('accepted','dispatched','sent_manually'),
+                    'A supplier verification request was already sent for this invoice.')
             inv_no=str(r['evidence'].get('invoice',{}).get('value') or r['name'])
             sup_name=str(r['evidence'].get('supplier',{}).get('value') or 'your company')
             sup_id=str(r['evidence'].get('identity',{}).get('value') or 'missing GSTIN')
@@ -776,10 +778,30 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
                 f"({sup_name} / {sup_id}) does not match or could not be clearly verified against our company records. "
                 f"Please confirm your legal name and GSTIN or send a clear corrected invoice."
             )
-            worker.follow(s,r,'dispatch',dict(to='Supplier',confirmed=True,message=msg),
-                          sid!=sources.CENTRAL and r.get('demo'),require)
+            delivery_state,provider_id=supplier.send_verification(s,r,msg)
+            require(delivery_state!='duplicate','A supplier verification request was already sent for this invoice.')
+            if delivery_state=='accepted':
+                r['events'].append([now(),f"{reviewer} sent supplier verification email for {inv_no} (accepted by Resend · id {provider_id})"])
+            elif delivery_state=='failed':
+                r['events'].append([now(),f"{reviewer} attempted supplier verification email for {inv_no} · provider delivery failed (retry safe)"])
+            else:
+                r['events'].append([now(),f"{reviewer} prepared supplier verification draft for {inv_no} (email provider not configured)"])
+        elif action=='mark-supplier-sent' and rid:
+            # Honest manual-send tracking when AP sends the edited draft from their own email client.
+            require(r['status']=='Needs review' and not r.get('child') and not r.get('requested'),
+                    'Only open reviews can be marked sent manually.')
+            require((r.get('followup') or {}).get('state') not in ('accepted','dispatched','sent_manually'),
+                    'A supplier verification request was already sent for this invoice.')
+            inv_no=str(r['evidence'].get('invoice',{}).get('value') or r['name'])
+            msg=f.get('message','').strip()[:4000]
+            if not msg:
+                msg=str((r.get('followup') or {}).get('message') or '').strip()
+            require(msg,'Enter the verification message before marking as sent.')
+            r['followup']=dict(to='Supplier',state='sent_manually',channel='Manual (marked sent by AP)',
+                               message=msg,time=now(),
+                               next_check=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat())
             r['requested']=now()
-            r['events'].append([r['requested'],f"{reviewer} sent supplier identifier verification email for {inv_no}"])
+            r['events'].append([r['requested'],f"{reviewer} marked supplier verification email as sent manually for {inv_no}"])
         elif action=='escalate-suspended' and rid:
             # State 3: allow escalating a possible suspended-vendor match to Procurement when a noisy/unverified
             # scan may have misread an approved supplier, instead of forcing a blind rejection.
@@ -802,13 +824,11 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
                           sid!=sources.CENTRAL and r.get('demo'),require)
             r['events'].append([now(),f"{reviewer} escalated possible suspended-vendor match for {inv_no} to Procurement"])
         elif action=='add-vendor' and rid:
-            # State 4: inline operator onboarding appends an unknown approved vendor directly into Vendor Master
-            # and bumps the workspace version so 3-way matching immediately re-evaluates.
-            # Match corrections/verify-supplier auth guard (CENTRAL already enforces signed-in AP operator).
+            # State 4: separate onboarding request from approval! Store pending request separately from
+            # the authoritative Vendor Master and keep the invoice unverified/blocked until an authoritative
+            # Vendor Master workbook import supplies the vendor with status='approved'.
             require(r['status']=='Needs review' and not r.get('child'),
-                    'Only open reviews can add a new vendor.')
-            require(sid!=sources.CENTRAL or not sources.source_name(),
-                    'Manage the connected procurement source instead.')
+                    'Only open reviews can request vendor onboarding.')
             legal_name=f.get('legal_name','').strip()
             gstin=re.sub(r'[^A-Z0-9]','',f.get('identity_reference','').upper())
             require(0<len(legal_name)<=200 and 5<=len(gstin)<=32,
@@ -816,34 +836,13 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             existing=s['data']['Vendors']
             require(not any(re.sub(r'[^A-Z0-9]','',str(v.get('identity_reference') or '').upper())==gstin for v in existing),
                     f'GSTIN {gstin} already exists in Vendor Master.')
-            # Generate the next unique V-NEW-### identifier without colliding with existing vendor IDs.
-            used_ids={str(v.get('vendor_id') or '') for v in existing}
-            seq=len(existing)+1
-            vid=f'V-NEW-{seq:03d}'
-            while vid in used_ids:
-                seq+=1
-                vid=f'V-NEW-{seq:03d}'
-            existing.append(dict(vendor_id=vid,legal_name=legal_name,identity_reference=gstin,status='approved'))
-            s['version']+=1
-            # Create a clean child revision marking supplier + identity verified so the invoice exits State 4 immediately.
-            new=uid()
-            revision=copy.deepcopy(r)
-            revision.update(id=new,parent=rid,status='Needs review',manual_only=True)
-            revision.pop('followup',None)
-            revision.pop('round_verified',None)
-            revision.pop('links',None)
-            revision.pop('case',None)
-            ev_sup=revision['evidence'].get('supplier',{})
-            ev_id=revision['evidence'].get('identity',{})
-            page=int(f['page']) if f.get('page','').isdigit() else (ev_id.get('page') or ev_sup.get('page') or 1)
-            revision['evidence']['supplier']=dict(ev_sup,value=legal_name,verified=True,page=page,quote='Added to Vendor Master')
-            revision['evidence']['identity']=dict(ev_id,value=gstin,verified=True,page=page,quote='Added to Vendor Master')
-            revision['events'].append([now(),f"{reviewer} added {legal_name} ({gstin}) to Vendor Master as {vid} and rechecked"])
-            r.update(status='Superseded',child=new)
-            s['runs'][new]=revision
-            rid=new
-            refresh(s)
-            if revision['status']=='Needs review': background.add_task(investigate,sid,rid,stamp(revision))
+            pending=s.setdefault('pending_vendors',{})
+            require(gstin not in pending,f'Onboarding request for {gstin} is already pending Procurement approval.')
+            pending[gstin]=dict(
+                legal_name=legal_name,identity_reference=gstin,status='pending',
+                requested_by=reviewer,requested_at=now(),claim_id=r['claim'],run_id=rid,
+            )
+            r['events'].append([now(),f"{reviewer} requested vendor onboarding for {legal_name} ({gstin}) · pending Procurement approval in Vendor Master"])
         elif action=='resume' and rid:
             require(r.get('requested') and not r.get('child') and r['status'] in ('Ready','Needs review'),'No pending clarification')
             r.pop('requested')
@@ -870,7 +869,8 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
                 advances.remaining(s,data)
             except Exception as ex:
                 raise HTTPException(422,'Import cancelled. Check the base tables and optional advances. '+str(ex)[:180])
-            try: sources.install(s,data,', '.join(sorted({Path(n).name for n in files})))
+            # Explicitly pass trusted provenance so pending onboarding requests reconcile only against authoritative imports.
+            try: sources.install(s,data,', '.join(sorted({Path(n).name for n in files})),trusted=True,provenance='workbook_import')
             except ValueError as ex: raise HTTPException(422,str(ex))
             s['import_report']=import_report
             s.pop('sync_error',None)

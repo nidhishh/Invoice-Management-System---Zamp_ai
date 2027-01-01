@@ -118,8 +118,76 @@ def supplier_confirmation_page(run, vendors):
     return None
 
 
-def vendor_matches(run, vendors, po_lines=None, receipts=None):
-    """Classify the 4-state multi-identifier supplier verdict (suspended / exact_unverified / mismatch / unregistered)."""
+def control_verdicts(run, supplier_state: str):
+    """Project the engine's existing run['checks'] into 4 independent control verdicts.
+
+    Reuses rules.py output directly — zero duplicate financial logic, zero numeric auto-rejection.
+    """
+    checks = run.get('checks') or []
+
+    def _bucket(pred, ok_text, fail_prefix, pending_text='Awaiting verification'):
+        group = [c for c in checks if pred(str(c.get('name') or ''))]
+        if not group:
+            return dict(status='pending', detail=pending_text)
+        failed = [c for c in group if c.get('ok') is False]
+        unresolved = [c for c in group if c.get('ok') is None]
+        if failed:
+            first = failed[0]
+            return dict(status='fail', detail=f"{fail_prefix}: {first.get('name')} ({first.get('detail', '')})")
+        if unresolved:
+            return dict(status='pending', detail=f"{len(unresolved)} check(s) awaiting reading verification")
+        return dict(status='ok', detail=ok_text)
+
+    id_status = 'ok' if supplier_state == 'ok' else ('fail' if supplier_state in ('suspended', 'mismatch', 'unregistered') else 'pending')
+    id_detail = {
+        'ok': 'Approved supplier matched',
+        'suspended': 'Matched suspended vendor — KYC hold',
+        'potential_suspension': 'Possible suspended-vendor match — verify before rejecting',
+        'pending_onboarding': 'Pending Procurement approval in Vendor Master',
+        'exact_unverified': 'Matches approved vendor — confirm PDF reading',
+        'ambiguous': 'Multiple credible vendor candidates — disambiguate',
+        'mismatch': 'Differs from closest vendor record',
+        'insufficient_evidence': 'Missing or unreadable supplier identifier',
+        'unregistered': 'No credible match in Vendor Master',
+    }.get(supplier_state, 'Check supplier identity')
+
+    arith = _bucket(
+        lambda n: (n.startswith('Line ') and (n.endswith('Extension') or n.endswith('Taxable value and GST') or n.endswith('Arithmetic')))
+        or n in ('Invoice net', 'Invoice tax', 'Invoice gross', 'GST components', 'Printed rounding'),
+        'Totals and line math reconcile',
+        'Calculation mismatch',
+    )
+    commercial = _bucket(
+        lambda n: (n.startswith('Line ') and (n.endswith('Net price') or n.endswith('Terms'))) or n == 'Supplier variance',
+        'Rates within allowed tolerances',
+        'Price / commercial issue',
+    )
+    delivery = _bucket(
+        lambda n: n.startswith(('Order ', 'Receipt ', 'Value ')) or (n.startswith('Line ') and (n.endswith('Order and receipt') or n.endswith('Capacity'))),
+        'Quantities covered by PO & GRN',
+        'PO / delivery issue',
+    )
+    return [
+        dict(id='identity', label='Supplier Identity', status=id_status, detail=id_detail),
+        dict(id='arithmetic', label='Arithmetic', **arith),
+        dict(id='commercial', label='Commercial (Price)', **commercial),
+        dict(id='delivery', label='Delivery (Quantity)', **delivery),
+    ]
+
+
+def vendor_matches(run, vendors, po_lines=None, receipts=None, pending_vendors=None):
+    """Classify supplier identity strictly from register evidence, separate from extraction confidence.
+
+    States:
+      - insufficient_evidence: missing/unreadable identifier with no credible match
+      - suspended: definitive single match to a suspended vendor
+      - potential_suspension: name-only or ambiguous match involving a suspended vendor
+      - pending_onboarding: matches an open onboarding request awaiting Vendor Master import
+      - exact_unverified: unique approved exact match whose scan reading needs human confirmation
+      - ambiguous: multiple credible vendors share similar names/GSTINs
+      - mismatch: single credible candidate with discrepancy (or explicit PO pointing to another vendor)
+      - unregistered: readable GSTIN present, zero credible matches (regardless of verified flag)
+    """
     from zamp_ap.rules import normalise_name, same_supplier_name
 
     ev = run.get('evidence') or {}
@@ -132,19 +200,32 @@ def vendor_matches(run, vendors, po_lines=None, receipts=None):
     norm_printed = normalise_name(printed_name)
     printed_tokens = set(norm_printed.split()) if norm_printed else set()
 
-    # Collect invoice item codes so open PO/receipt lines can corroborate candidate vendors beyond GSTIN alone.
+    # Collect invoice item codes & explicitly printed PO numbers to corroborate/detect conflicting vendors.
     inv_codes = set()
+    printed_pos = set()
     for i in range(1, int(run.get('count') or 0) + 1):
         code = str(ev.get(f'{i}.code', {}).get('value') or '').strip().upper()
+        po_ref = str(ev.get(f'{i}.po', {}).get('value') or '').strip().upper()
         if code:
             inv_codes.add(code)
+        if po_ref:
+            printed_pos.add(po_ref)
 
     po_by_vendor = {}
+    vendor_by_po = {}
     for p in po_lines or []:
         vid = str(p.get('vendor_id') or '')
         code = str(p.get('item_code') or '').strip().upper()
+        pid = str(p.get('po_id') or '').strip().upper()
         if vid and code:
             po_by_vendor.setdefault(vid, set()).add(code)
+        if vid and pid:
+            vendor_by_po.setdefault(pid, set()).add(vid)
+
+    # Identify any registered vendor(s) tied to PO numbers explicitly printed on the invoice.
+    po_conflict_vids = set()
+    for po_ref in printed_pos:
+        po_conflict_vids.update(vendor_by_po.get(po_ref, set()))
 
     ranked = []
     for v in vendors or []:
@@ -163,25 +244,34 @@ def vendor_matches(run, vendors, po_lines=None, receipts=None):
             else []
         )
 
-        # Cross-check independent identifiers: legal name, embedded PAN, state code, and open PO item codes.
+        # Cross-check independent identifiers: legal name (also stripping generic suffixes like LLP/Pvt/Ltd
+        # so 'BHARAT STORES' matches both 'Bharat Stores LLP' and 'Bharat Stores Pvt Ltd' as ambiguous),
+        # embedded PAN, state code, and open PO item codes.
         norm_legal = normalise_name(legal)
         legal_tokens = set(norm_legal.split()) if norm_legal else set()
+        _suffixes = {'llp', 'pvt', 'ltd', 'inc', 'co', 'corp', 'limited', 'private'}
+        core_printed = printed_tokens - _suffixes
+        core_legal = legal_tokens - _suffixes
         name_exact = bool(printed_name and legal and same_supplier_name(printed_name, legal))
-        overlap = (len(printed_tokens & legal_tokens) / max(1, len(printed_tokens | legal_tokens))) if (printed_tokens and legal_tokens) else 0.0
+        raw_overlap = (len(printed_tokens & legal_tokens) / max(1, len(printed_tokens | legal_tokens))) if (printed_tokens and legal_tokens) else 0.0
+        core_overlap = (len(core_printed & core_legal) / max(1, len(core_printed | core_legal))) if (core_printed and core_legal) else 0.0
+        overlap = max(raw_overlap, core_overlap)
         pan_match = bool(p_gst['pan'] and r_gst['pan'] and p_gst['pan'] == r_gst['pan'])
         state_match = bool(p_gst['state'] and r_gst['state'] and p_gst['state'] == r_gst['state'])
         po_overlap_codes = sorted(inv_codes & po_by_vendor.get(vid, set())) if inv_codes else []
         po_item_overlap = len(po_overlap_codes)
+        has_po_conflict = vid in po_conflict_vids
 
         is_exact_id = bool(clean_id and dist == 0)
         is_suspended = (status.lower() == 'suspended')
-        # Classify close matches from supplier identity signals only (GSTIN typo, PAN, legal name).
-        # PO item overlap is still displayed as corroborating evidence and tie-breaker, so a brand-new
-        # vendor selling a common SKU still lands cleanly in State 4 (Unknown Vendor).
-        is_close = is_exact_id or (1 <= dist <= 3) or pan_match or name_exact or overlap >= 0.6
+        # Classify close matches from supplier identity signals (or an explicit printed PO reference).
+        # Generic SKU overlap alone stays corroborative so a brand-new supplier stays unregistered.
+        is_close = is_exact_id or (1 <= dist <= 3) or pan_match or name_exact or overlap >= 0.6 or has_po_conflict
 
-        if is_suspended and (is_exact_id or name_exact):
+        if is_suspended and is_exact_id and (identity_verified or name_exact):
             hint = 'Suspended in vendor register — KYC hold'
+        elif is_suspended and is_close:
+            hint = 'Possible match to suspended vendor — verify before rejecting'
         elif is_exact_id and not (identity_verified and supplier_verified):
             hint = 'Matches vendor register · confirm PDF reading'
         elif is_exact_id:
@@ -192,6 +282,8 @@ def vendor_matches(run, vendors, po_lines=None, receipts=None):
             hint = f'{dist} characters differ from PDF GSTIN'
         elif pan_match:
             hint = 'Embedded PAN matches · GSTIN differs'
+        elif has_po_conflict and not (name_exact or overlap >= 0.6):
+            hint = 'Owns PO number printed on invoice'
         elif not clean_id and (name_exact or overlap >= 0.6):
             hint = 'Similar name · check missing GSTIN on PDF'
         elif name_exact or overlap >= 0.6:
@@ -201,41 +293,67 @@ def vendor_matches(run, vendors, po_lines=None, receipts=None):
         else:
             hint = 'Loaded in current dataset'
 
-        # Sort close matches first (suspended exact match or smallest GSTIN edit distance, then name/PO overlap).
-        sort_key = (0 if is_close else 1, 0 if (is_suspended and (is_exact_id or name_exact)) else 1, dist, -po_item_overlap, -overlap, legal.casefold())
+        sort_key = (0 if is_close else 1, 0 if is_exact_id else 1, 0 if (is_suspended and is_exact_id) else 1, dist, -po_item_overlap, -overlap, legal.casefold())
         ranked.append((sort_key, dict(
             vendor_id=vid, legal_name=legal, identity_reference=ref, status=status,
             is_exact_id=is_exact_id, name_exact=name_exact, pan_match=pan_match,
             state_match=state_match, po_item_overlap=po_item_overlap,
-            po_overlap_codes=po_overlap_codes, is_suspended=is_suspended,
-            is_close=is_close, dist=dist, diff_positions=diff_positions, hint=hint,
+            po_overlap_codes=po_overlap_codes, has_po_conflict=has_po_conflict,
+            is_suspended=is_suspended, is_close=is_close, dist=dist,
+            diff_positions=diff_positions, hint=hint,
             pan=r_gst['pan'], state=r_gst['state'], checksum_ok=r_gst['checksum_ok'],
         )))
 
     ranked.sort(key=lambda item: item[0])
     candidates = [item[1] for item in ranked]
-    top = candidates[0] if candidates else None
+    close_candidates = [c for c in candidates if c['is_close']]
+    exact_id_matches = [c for c in candidates if c['is_exact_id']]
+    top = close_candidates[0] if close_candidates else (candidates[0] if candidates else None)
+
+    # Check if this invoice matches a separate pending onboarding request awaiting Vendor Master import.
+    pending_match = None
+    for p_gstin, req in (pending_vendors or {}).items():
+        clean_p = re.sub(r'[^A-Z0-9]', '', str(p_gstin or req.get('identity_reference') or '').upper())
+        if clean_id and clean_p and clean_id == clean_p:
+            pending_match = dict(req, identity_reference=clean_p)
+            break
+        if printed_name and same_supplier_name(printed_name, req.get('legal_name', '')):
+            pending_match = dict(req, identity_reference=clean_p)
+            break
+
     has_exact_unverified = bool(
-        top and top['is_exact_id'] and not top['is_suspended']
+        len(exact_id_matches) == 1 and not exact_id_matches[0]['is_suspended']
         and not (identity_verified and supplier_verified)
     )
-    has_close_match = any(c['is_close'] for c in candidates)
+    has_close_match = bool(close_candidates)
 
-    # Determine the 4-state verdict in strict safety priority order:
-    # 3 (suspended) -> 1 (exact_unverified) -> 2 (mismatch) -> 4 (unregistered).
-    if (run.get('vendor_status') == 'suspended'
-            or (top and top['is_suspended'] and (top['is_exact_id'] or top['name_exact']))):
+    # Strict separation of extraction confidence vs. register existence vs. authorization:
+    # never turn an unknown supplier into a mismatch simply because the scan was verified.
+    if not clean_id and not close_candidates and not pending_match:
+        state = 'insufficient_evidence'
+    elif (run.get('vendor_status') == 'suspended'
+          or (len(exact_id_matches) == 1 and exact_id_matches[0]['is_suspended']
+              and (identity_verified or exact_id_matches[0]['name_exact']))):
         state = 'suspended'
-    elif has_exact_unverified and top and (top['name_exact'] or not printed_name):
+    elif any(c['is_suspended'] for c in close_candidates):
+        # Name-only or ambiguous match involving a suspended vendor warrants caution, not definitive rejection.
+        state = 'potential_suspension'
+    elif pending_match and not exact_id_matches:
+        state = 'pending_onboarding'
+    elif has_exact_unverified and exact_id_matches[0]['name_exact']:
         state = 'exact_unverified'
-    elif has_close_match or (identity_verified and supplier_verified):
+    elif has_exact_unverified and not printed_name:
+        state = 'exact_unverified'
+    elif len(close_candidates) > 1:
+        state = 'ambiguous'
+    elif has_close_match:
         state = 'mismatch'
     else:
         state = 'unregistered'
 
-    # Build side-by-side multi-identifier comparison rows for the Smart Verdict Card.
+    # Build side-by-side multi-identifier comparison rows for single-candidate states.
     identifiers = []
-    if top and state != 'unregistered':
+    if top and state in ('suspended', 'potential_suspension', 'exact_unverified', 'mismatch'):
         identifiers.append(dict(
             label='Legal Name', printed=printed_name or 'Missing',
             register=top['legal_name'],
@@ -277,43 +395,35 @@ def vendor_matches(run, vendors, po_lines=None, receipts=None):
                 diff_positions=[],
             ))
 
-    # Count STRICTLY VERIFIED mismatches only (never unverified OCR misses) for the State 2 >2 Auto-Reject rule.
-    mismatch_reasons = []
-    if state == 'mismatch' and top:
-        if supplier_verified and printed_name and not top['name_exact']:
-            mismatch_reasons.append(f"Legal name mismatch ({printed_name} vs {top['legal_name']})")
-        if identity_verified and printed_id and not top['is_exact_id']:
-            mismatch_reasons.append(f"GSTIN mismatch ({printed_id} vs {top['identity_reference']})")
-        for chk in run.get('checks') or []:
-            if chk.get('ok') is False:
-                cname = str(chk.get('name') or '')
-                if cname.startswith('Line ') and (cname.endswith('Net price') or cname.endswith('Extension')):
-                    mismatch_reasons.append(f"{cname}: {chk.get('detail', '')}")
-                elif cname.startswith(('Receipt ', 'Order ')):
-                    mismatch_reasons.append(f"{cname}: {chk.get('detail', '')}")
-    auto_reject = (state == 'mismatch' and len(mismatch_reasons) > 2)
-
     printed = dict(
         name=printed_name, gstin=printed_id, state=p_gst['state'],
         pan=p_gst['pan'], checksum_ok=p_gst['checksum_ok'],
         page=ev.get('identity', {}).get('page') or ev.get('supplier', {}).get('page') or 1,
     )
 
-    # Explain exactly which identifier(s) triggered a State 3 suspended match, flagging unverified scans
-    # so reviewers can spot noisy OCR misreads and escalate instead of rejecting blindly.
+    # Explain exactly which identifier(s) triggered a suspended or potential-suspension warning.
     suspended_match_signals = []
-    if state == 'suspended' and top:
-        if top['is_exact_id']:
+    if state in ('suspended', 'potential_suspension') and top:
+        susp_cand = next((c for c in close_candidates if c['is_suspended']), top)
+        if susp_cand['is_exact_id']:
             suspended_match_signals.append('Exact GSTIN (verified)' if identity_verified else 'Exact GSTIN (unverified scan)')
-        if top['name_exact']:
+        if susp_cand['name_exact']:
             suspended_match_signals.append('Legal Name (verified)' if supplier_verified else 'Legal Name (unverified scan)')
-        if top['pan_match']:
+        elif susp_cand['is_close'] and not susp_cand['is_exact_id']:
+            suspended_match_signals.append('Similar Legal Name / GSTIN (weak match)')
+        if susp_cand['pan_match']:
             suspended_match_signals.append('Embedded PAN')
-        if top['state_match']:
+        if susp_cand['state_match']:
             suspended_match_signals.append('State Code')
+        if len(close_candidates) > 1:
+            suspended_match_signals.append(f'{len(close_candidates)} ambiguous register matches')
         if not suspended_match_signals:
             suspended_match_signals.append('Vendor register status')
-    suspended_scan_unverified = bool(state == 'suspended' and not (identity_verified and supplier_verified))
+    suspended_scan_unverified = bool(state in ('suspended', 'potential_suspension') and not (identity_verified and supplier_verified))
+
+    # Project run['checks'] into 4 independent control verdicts (no numeric auto-rejection).
+    sup_check_ok = next((c.get('ok') for c in (run.get('checks') or []) if c.get('name') == 'Supplier'), None)
+    controls = control_verdicts(run, 'ok' if sup_check_ok else state)
 
     return dict(
         state=state,
@@ -322,11 +432,11 @@ def vendor_matches(run, vendors, po_lines=None, receipts=None):
         has_close_match=has_close_match,
         total_vendors=len(candidates),
         candidates=candidates,
-        top_vendor=top if state != 'unregistered' else None,
+        ambiguous_candidates=close_candidates if state in ('ambiguous', 'potential_suspension') else [],
+        pending_request=pending_match,
+        top_vendor=top if state in ('suspended', 'potential_suspension', 'exact_unverified', 'mismatch') else None,
         identifiers=identifiers,
-        mismatch_reasons=mismatch_reasons,
-        mismatch_count=len(mismatch_reasons),
-        auto_reject=auto_reject,
+        controls=controls,
         printed=printed,
         suspended_match_signals=suspended_match_signals,
         suspended_scan_unverified=suspended_scan_unverified,

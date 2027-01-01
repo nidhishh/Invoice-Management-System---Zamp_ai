@@ -44,8 +44,9 @@ def fetch():
     finally:
         db.close()
 
-def install(s,data,label):
+def install(s,data,label,trusted=True,provenance='workbook_import'):
     # Package-qualified import for balance validation before installing a snapshot.
+    import re
     from zamp_ap.procurement import balances
     balances(data,s['posted'])
     remaining(s,data)
@@ -58,6 +59,36 @@ def install(s,data,label):
                 if old[k].get(col)!=new[k].get(col): raise ValueError('Posted allocation basis changed')
     if s['data']!=data or s['dataset']!=label:
         s.update(data=data,version=s['version']+1,dataset=label)
+    # Preserve pending onboarding requests separately from the authoritative Vendor Master across every refresh.
+    # Reconcile a pending request ONLY when a trusted import includes that GSTIN with status='approved'.
+    pending=s.setdefault('pending_vendors',{})
+    if trusted and pending:
+        approved_by_gst={
+            re.sub(r'[^A-Z0-9]','',str(v.get('identity_reference') or '').upper()):v
+            for v in data.get('Vendors',[])
+            if str(v.get('status') or '').lower()=='approved'
+        }
+        now_iso=datetime.now(timezone.utc).isoformat()
+        for gstin in list(pending.keys()):
+            vendor=approved_by_gst.get(gstin)
+            if not vendor:
+                continue
+            req=pending.pop(gstin)
+            s.setdefault('reconciled_vendors',[]).append(dict(
+                identity_reference=gstin,legal_name=vendor['legal_name'],
+                vendor_id=vendor['vendor_id'],requested_at=req.get('requested_at'),
+                approved_at=now_iso,source=label,provenance=provenance,
+            ))
+            # Annotate open runs waiting on this GSTIN so the audit trail documents the independent approval.
+            for run in s.get('runs',{}).values():
+                if run.get('status')!='Needs review':
+                    continue
+                ev_id=re.sub(r'[^A-Z0-9]','',str((run.get('evidence') or {}).get('identity',{}).get('value') or '').upper())
+                if ev_id==gstin or run.get('claim')==req.get('claim_id'):
+                    run.setdefault('events',[]).append([
+                        now_iso,
+                        f"Vendor {vendor['legal_name']} ({gstin}) approved in authoritative Vendor Master ({label} · {provenance}) — rechecking invoice"
+                    ])
 
 _refresh_lock=threading.Lock()
 
@@ -72,7 +103,7 @@ def _sync(sid):
     try:
         data=fetch()
         with workspace(sid) as (s,_):
-            install(s,data,label)
+            install(s,data,label,trusted=True,provenance='connected_source')
             s['last_sync']=datetime.now(timezone.utc).isoformat()
             s.pop('sync_error',None)
             refresh(s)

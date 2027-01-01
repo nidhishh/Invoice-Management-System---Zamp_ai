@@ -466,7 +466,7 @@ document.addEventListener('click',e=>{
     $('use',b).setAttribute('href','/static/icons.svg#zoom-'+(zoomed?'out':'in'));
     scheduleTether();
   }
-  // Compact drawer toggles for State 2 ("Fix OCR Glitch") and State 4 ("Add into Vendor Master").
+  // Compact drawer toggles for State 2 ("Fix OCR Glitch"), email composer, and State 4 ("Request Onboarding").
   if (d.svToggle) {
     const drawer = $('#' + d.svToggle);
     if (!drawer) return;
@@ -475,10 +475,27 @@ document.addEventListener('click',e=>{
     b.setAttribute('aria-expanded', String(open));
     if (open) {
       drawer.scrollIntoView({block: 'nearest', behavior: 'smooth'});
-      const firstInput = $('input[type="text"], select', drawer);
+      const firstInput = $('input[type="text"], textarea, select', drawer);
       if (firstInput) firstInput.focus();
     }
     scheduleTether();
+    return;
+  }
+  // Delegated clipboard copy for editable supplier verification drafts.
+  if (d.copyTarget) {
+    const el = $(d.copyTarget);
+    if (el) {
+      const text = 'value' in el ? el.value : el.textContent;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(
+          () => notify('Draft copied to clipboard.'),
+          () => notify('Select the draft text and press Ctrl+C.')
+        );
+      } else {
+        el.select?.();
+        notify('Select the draft text and press Ctrl+C.');
+      }
+    }
     return;
   }
   if (d.open) {

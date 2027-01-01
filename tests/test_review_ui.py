@@ -128,9 +128,10 @@ class ReviewDisplay(unittest.TestCase):
         self.assertIn('if (d.svToggle)', js)
         self.assertIn('if (d.rejectReason)', js)
 
-    def test_state1_email_supplier_when_unreadable(self):
+    def test_email_supplier_draft_manual_send_duplicate_and_retry_idempotency(self):
+        from unittest import mock
         from tests.test_integrations import Integration
-        from zamp_ap import app
+        from zamp_ap import app, supplier
 
         flow = Integration()
         flow.setUp()
@@ -141,48 +142,180 @@ class ReviewDisplay(unittest.TestCase):
             run = state['runs'][rid]
             run['evidence']['identity'].update(value='24WJJCK9394K1ZO', verified=False, page=1)
             run['evidence']['supplier'].update(value='KAVERI & SONS LLP', verified=False, page=1)
+            # Even with an inbound mail sender present, unconfigured delivery must NEVER auto-send to it.
+            run['mail'] = dict(sender='untrusted@random.example', subject='Inv', thread='t1', message='m1')
             app.refresh(state)
-        page = flow.client.get(page.url)
-        res = flow.client.post(f'/claims/{rid}/verify-supplier-email', data=flow.flow.form(page))
-        self.assertEqual(res.status_code, 200)
+
+        # 1) Provider unconfigured -> saves transparent editable draft, does NOT mark Waiting/requested.
+        with mock.patch.dict('os.environ', {'RESEND_API_KEY': '', 'AP_FROM_EMAIL': '', 'DEMO_VENDOR_EMAIL': ''}):
+            page = flow.client.get(page.url)
+            res = flow.client.post(f'/claims/{rid}/verify-supplier-email', data=flow.flow.form(page, message='Custom draft'))
+            self.assertEqual(res.status_code, 200)
+        with app.workspace(flow.sid) as (state, _):
+            run = state['runs'][rid]
+            self.assertIsNone(run.get('requested'))
+            self.assertEqual(run['followup']['state'], 'draft')
+            self.assertEqual(run['followup']['message'], 'Custom draft')
+            self.assertNotIn('recipient', run['followup'])
+
+        # 2) Provider configured: timeout/failure saves state='failed' with stable Idempotency-Key token.
+        seen_tokens = []
+        def fake_fail(job):
+            seen_tokens.append(job['token'])
+            return False, None
+
+        def fake_ok(job):
+            seen_tokens.append(job['token'])
+            return True, 're_msg_123'
+
+        env = {
+            'RESEND_API_KEY': 'test_key',
+            'AP_FROM_EMAIL': 'ap@example.com',
+            'GMAIL_ADDRESS': 'inbox@example.com',
+            'DEMO_VENDOR_EMAIL': 'verified-vendor@example.com',
+        }
+        with mock.patch.dict('os.environ', env), mock.patch.object(supplier, 'deliver_with_id', side_effect=fake_fail):
+            page = flow.client.get(page.url)
+            res = flow.client.post(f'/claims/{rid}/verify-supplier-email', data=flow.flow.form(page, message='Please confirm GSTIN'))
+            self.assertEqual(res.status_code, 200)
+        with app.workspace(flow.sid) as (state, _):
+            run = state['runs'][rid]
+            self.assertIsNone(run.get('requested'))
+            self.assertEqual(run['followup']['state'], 'failed')
+            self.assertEqual(run['followup']['recipient'], 'verified-vendor@example.com')
+
+        # 3) Retry reuses the EXACT same Idempotency-Key token and marks state='accepted' (not confirmed delivered).
+        with mock.patch.dict('os.environ', env), mock.patch.object(supplier, 'deliver_with_id', side_effect=fake_ok):
+            page = flow.client.get(page.url)
+            res = flow.client.post(f'/claims/{rid}/verify-supplier-email', data=flow.flow.form(page, message='Please confirm GSTIN'))
+            self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(seen_tokens), 2)
+        self.assertEqual(seen_tokens[0], seen_tokens[1])
         with app.workspace(flow.sid) as (state, _):
             run = state['runs'][rid]
             self.assertIsNotNone(run.get('requested'))
-            self.assertEqual(run['followup']['to'], 'Supplier')
-            self.assertEqual(run['followup']['state'], 'dispatched')
+            self.assertEqual(run['followup']['state'], 'accepted')
+            self.assertEqual(run['followup']['provider_id'], 're_msg_123')
 
-    def test_state2_multi_identifier_diff_and_auto_reject(self):
+        # 4) Duplicate email submission after acceptance is blocked with 409.
+        with mock.patch.dict('os.environ', env), mock.patch.object(supplier, 'deliver_with_id', side_effect=fake_ok):
+            page = flow.client.get(page.url)
+            dup = flow.client.post(f'/claims/{rid}/verify-supplier-email', data=flow.flow.form(page, message='Again'))
+            self.assertEqual(dup.status_code, 409)
+
+    def test_mark_supplier_sent_manually_blocks_duplicates(self):
+        from tests.test_integrations import Integration
+        from zamp_ap import app
+
+        flow = Integration()
+        flow.setUp()
+        self.addCleanup(flow.doCleanups)
+        page = flow.flow.upload(42)
+        rid = page.url.path.split('/')[-1]
+        with app.workspace(flow.sid) as (state, _):
+            # Move invoice into Needs review (unverified supplier) before marking manual send.
+            state['runs'][rid]['evidence']['supplier'].update(verified=False)
+            app.refresh(state)
+        page = flow.client.get(page.url)
+        res = flow.client.post(f'/claims/{rid}/mark-supplier-sent', data=flow.flow.form(page, message='Sent from Outlook'))
+        self.assertEqual(res.status_code, 200)
+        with app.workspace(flow.sid) as (state, _):
+            run = state['runs'][rid]
+            self.assertEqual(run['followup']['state'], 'sent_manually')
+            self.assertIsNotNone(run.get('requested'))
+        # Refresh page so stamp is current and pass a fresh idempotency key to hit the real duplicate-send 409 guard.
+        page = flow.client.get(page.url)
+        with app.workspace(flow.sid) as (state, _):
+            cur_stamp = app.stamp(state['runs'][rid])
+        dup = flow.client.post(f'/claims/{rid}/mark-supplier-sent', data=dict(
+            csrf=flow.flow.form(page)['csrf'], key='fresh-dup-key', stamp=cur_stamp, message='Sent again',
+        ))
+        self.assertEqual(dup.status_code, 409)
+
+    def test_independent_controls_strip_no_auto_reject(self):
         from zamp_ap.review_ui import vendor_matches
         vendors = [
             dict(vendor_id='V2', legal_name='Bharat Stores LLP', identity_reference='29KFCCU4152P9Z0', status='approved'),
         ]
-        # Blurry unverified scan with mismatch must NOT falsely trigger auto-reject.
-        blurry_run = dict(
+        # Even with GSTIN typo + price mismatch + extension error + short receipt, NEVER trigger auto_reject.
+        run = dict(
             evidence=dict(
-                supplier=dict(value='BHARAT STORES LLP', verified=False),
-                identity=dict(value='29KFCCU4152P9ZO', verified=False),
-            ),
-            checks=[dict(name='Line 1 · Net price', ok=False, detail='Price mismatch')],
-        )
-        res_blurry = vendor_matches(blurry_run, vendors)
-        self.assertEqual(res_blurry['state'], 'mismatch')
-        self.assertFalse(res_blurry['auto_reject'])
-
-        # Strictly verified >2 mismatches (legal name + GSTIN + line price) MUST trigger auto_reject=True.
-        bad_run = dict(
-            evidence=dict(
-                supplier=dict(value='BHARAT TRADERS LLP', verified=True),
+                supplier=dict(value='BHARAT STORES LLP', verified=True),
                 identity=dict(value='29KFCCU4152P9ZZ', verified=True),
             ),
             checks=[
-                dict(name='Line 1 · Net price', ok=False, detail='₹5000 extra'),
+                dict(name='Supplier', ok=False, detail='GSTIN differs'),
+                dict(name='Line 1 · Extension', ok=False, detail='Math error'),
+                dict(name='Line 1 · Net price', ok=False, detail='₹10 extra'),
                 dict(name='Receipt R1 / 1', ok=False, detail='Short by 4 PCS'),
             ],
         )
-        res_bad = vendor_matches(bad_run, vendors)
-        self.assertEqual(res_bad['state'], 'mismatch')
-        self.assertGreater(res_bad['mismatch_count'], 2)
-        self.assertTrue(res_bad['auto_reject'])
+        res = vendor_matches(run, vendors)
+        self.assertEqual(res['state'], 'mismatch')
+        self.assertNotIn('auto_reject', res)
+        by_id = {c['id']: c['status'] for c in res['controls']}
+        self.assertEqual(by_id['identity'], 'fail')
+        self.assertEqual(by_id['arithmetic'], 'fail')
+        self.assertEqual(by_id['commercial'], 'fail')
+        self.assertEqual(by_id['delivery'], 'fail')
+
+    def test_unknown_supplier_stays_unregistered_even_when_verified(self):
+        from zamp_ap.review_ui import vendor_matches
+        vendors = [dict(vendor_id='V1', legal_name='Meridian Drives Pvt Ltd', identity_reference='SYN-MD01', status='approved')]
+        for verified in (False, True):
+            with self.subTest(verified=verified):
+                run = dict(evidence=dict(
+                    supplier=dict(value='KRISHNA MARKETING PVT LTD', verified=verified),
+                    identity=dict(value='24XKRCB6775B3Z8', verified=verified),
+                ))
+                self.assertEqual(vendor_matches(run, vendors)['state'], 'unregistered')
+
+    def test_missing_supplier_identifiers_returns_insufficient_evidence(self):
+        from zamp_ap.review_ui import vendor_matches
+        vendors = [dict(vendor_id='V1', legal_name='Meridian Drives Pvt Ltd', identity_reference='SYN-MD01', status='approved')]
+        run = dict(evidence=dict(
+            supplier=dict(value='', verified=False),
+            identity=dict(value='', verified=False),
+        ))
+        self.assertEqual(vendor_matches(run, vendors)['state'], 'insufficient_evidence')
+
+    def test_multiple_similar_vendors_returns_ambiguous(self):
+        from zamp_ap.review_ui import vendor_matches
+        vendors = [
+            dict(vendor_id='V1', legal_name='Bharat Stores LLP', identity_reference='29AAAAA0000A1Z5', status='approved'),
+            dict(vendor_id='V2', legal_name='Bharat Stores Pvt Ltd', identity_reference='27BBBBB1111B1Z2', status='approved'),
+        ]
+        run = dict(evidence=dict(
+            supplier=dict(value='BHARAT STORES', verified=False),
+            identity=dict(value='24CCCCC2222C1Z9', verified=False),
+        ))
+        res = vendor_matches(run, vendors)
+        self.assertEqual(res['state'], 'ambiguous')
+        self.assertEqual(len(res['ambiguous_candidates']), 2)
+
+    def test_suspended_vendor_name_only_or_ambiguous_returns_potential_suspension(self):
+        from zamp_ap.review_ui import vendor_matches
+        # Name-only match against suspended vendor (different GSTIN) -> potential_suspension, not definitive suspended.
+        vendors = [
+            dict(vendor_id='V1', legal_name='Krishna Marketing Pvt Ltd', identity_reference='24XKRCB6775B3Z8', status='suspended'),
+        ]
+        name_only = dict(evidence=dict(
+            supplier=dict(value='KRISHNA MARKETING PVT LTD', verified=False),
+            identity=dict(value='27DIFFR9999D1Z1', verified=False),
+        ))
+        res = vendor_matches(name_only, vendors)
+        self.assertEqual(res['state'], 'potential_suspension')
+        self.assertTrue(res['suspended_scan_unverified'])
+
+        # Ambiguous scan matching both an approved and a suspended vendor -> potential_suspension.
+        both = vendors + [dict(vendor_id='V2', legal_name='Krishna Marketing LLP', identity_reference='27DIFFR9999D1Z2', status='approved')]
+        ambig = dict(evidence=dict(
+            supplier=dict(value='KRISHNA MARKETING', verified=False),
+            identity=dict(value='29OTHER1111E1Z5', verified=False),
+        ))
+        res2 = vendor_matches(ambig, both)
+        self.assertEqual(res2['state'], 'potential_suspension')
+        self.assertEqual(len(res2['ambiguous_candidates']), 2)
 
     def test_state3_suspended_vendor_detected_even_unverified(self):
         from tests.test_integrations import Integration
@@ -220,7 +353,6 @@ class ReviewDisplay(unittest.TestCase):
         self.assertIn('Escalate to Procurement', html)
         self.assertNotIn('Fix OCR Glitch', html)
         self.assertNotIn('Accept &amp; Verify Supplier', html)
-        # Escalating sends the match evidence to Procurement instead of forcing a blind rejection.
         esc = flow.client.post(f'/claims/{rid}/escalate-suspended', data=flow.flow.form(page))
         self.assertEqual(esc.status_code, 200)
         with app.workspace(flow.sid) as (state, _):
@@ -229,9 +361,10 @@ class ReviewDisplay(unittest.TestCase):
             self.assertEqual(follow['state'], 'dispatched')
             self.assertIn('unverified scan', follow['message'])
 
-    def test_state4_add_to_vendor_master_and_duplicate_guard(self):
+    def test_pending_onboarding_survives_refresh_and_reconciles_on_trusted_import(self):
+        import copy
         from tests.test_integrations import Integration
-        from zamp_ap import app
+        from zamp_ap import app, sources
 
         flow = Integration()
         flow.setUp()
@@ -242,14 +375,17 @@ class ReviewDisplay(unittest.TestCase):
             run = state['runs'][rid]
             run['evidence']['identity'].update(value='27NEWCO1234F1Z5', verified=False, page=1)
             run['evidence']['supplier'].update(value='NEWCO SUPPLIES PVT LTD', verified=False, page=1)
-            start_ver = state['version']
+            # Clear existing vendor's PO refs so this invoice represents a true unknown vendor (not a PO conflict).
+            for i in range(1, int(run.get('count') or 0) + 1):
+                if f'{i}.po' in run['evidence']:
+                    run['evidence'][f'{i}.po'].update(value='', verified=False)
             start_count = len(state['data']['Vendors'])
             app.refresh(state)
         page = flow.client.get(page.url)
         self.assertIn('State 4 &middot; Unknown Vendor', page.text)
-        self.assertIn('Add into Vendor Master', page.text)
+        self.assertIn('Request Onboarding', page.text)
 
-        # Duplicate GSTIN already in register must be rejected with 409 (require() conflict guard).
+        # Duplicate GSTIN already in Vendor Master must be rejected with 409.
         with app.workspace(flow.sid) as (state, _):
             dup_gst = state['data']['Vendors'][0]['identity_reference']
         dup = flow.client.post(f'/claims/{rid}/add-vendor', data=flow.flow.form(
@@ -257,18 +393,42 @@ class ReviewDisplay(unittest.TestCase):
         ))
         self.assertEqual(dup.status_code, 409)
 
-        # Fresh unknown vendor succeeds, appends to Vendor Master, bumps version, and creates verified child revision.
+        # Request onboarding creates a SEPARATE pending record — Vendor Master & invoice stay untouched/blocked.
         res = flow.client.post(f'/claims/{rid}/add-vendor', data=flow.flow.form(
             page, legal_name='NewCo Supplies Pvt Ltd', identity_reference='27NEWCO1234F1Z5', page='1',
         ))
         self.assertEqual(res.status_code, 200)
         with app.workspace(flow.sid) as (state, _):
-            self.assertEqual(len(state['data']['Vendors']), start_count + 1)
-            self.assertGreater(state['version'], start_ver)
-            child_id = state['runs'][rid]['child']
-            revised = state['runs'][child_id]
-            self.assertTrue(revised['evidence']['supplier']['verified'])
-            self.assertTrue(revised['evidence']['identity']['verified'])
+            self.assertEqual(len(state['data']['Vendors']), start_count)
+            self.assertIn('27NEWCO1234F1Z5', state['pending_vendors'])
+            run = state['runs'][rid]
+            self.assertEqual(run['status'], 'Needs review')
+            self.assertFalse(run['evidence']['supplier']['verified'])
+            self.assertFalse(run['evidence']['identity']['verified'])
+
+        page = flow.client.get(page.url)
+        self.assertIn('Pending Procurement Approval', page.text)
+
+        # Refreshing with a workbook that does NOT include the vendor preserves pending_vendors.
+        with app.workspace(flow.sid) as (state, _):
+            unchanged = copy.deepcopy(state['data'])
+            sources.install(state, unchanged, 'refresh-no-newco.xlsx', trusted=True, provenance='workbook_import')
+            self.assertIn('27NEWCO1234F1Z5', state['pending_vendors'])
+
+        # Trusted Vendor Master import approving NewCo reconciles pending_vendors & triggers recheck.
+        # Unresolved price/delivery issues MUST still keep the invoice blocked (Needs review).
+        with app.workspace(flow.sid) as (state, _):
+            updated = copy.deepcopy(state['data'])
+            updated['Vendors'].append(dict(
+                vendor_id='V-NEW-01', legal_name='NewCo Supplies Pvt Ltd',
+                identity_reference='27NEWCO1234F1Z5', status='approved',
+            ))
+            sources.install(state, updated, 'approved-master.xlsx', trusted=True, provenance='workbook_import')
+            app.refresh(state)
+            self.assertNotIn('27NEWCO1234F1Z5', state['pending_vendors'])
+            self.assertTrue(any(rv['identity_reference'] == '27NEWCO1234F1Z5' for rv in state['reconciled_vendors']))
+            # Invoice remains blocked because no approved PO/GRN/verified reading cleared the other controls.
+            self.assertEqual(state['runs'][rid]['status'], 'Needs review')
 
     def test_unit_trailing_period_nos_matches(self):
         from zamp_ap.rules import _norm_unit
