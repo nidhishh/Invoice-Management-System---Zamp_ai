@@ -279,7 +279,8 @@ document.addEventListener('change', e=>{
       form.elements.page.value = (opt && opt.dataset.svPage) || '1';
       form.elements.confirmed.checked = false;
       form.elements.reason.value = '';
-      $('#sv-printed-anchor').dataset.locate = e.target.value;
+      const anchor = $('#sv-printed-anchor');
+      if (anchor) anchor.dataset.locate = e.target.value;
       const src = all('[data-locate][data-box]').find(f=>f.dataset.locate===e.target.value);
       if (src) focusField(src);
       return;
@@ -465,7 +466,33 @@ document.addEventListener('click',e=>{
     $('use',b).setAttribute('href','/static/icons.svg#zoom-'+(zoomed?'out':'in'));
     scheduleTether();
   }
-  if (d.open) $('#'+d.open).showModal();
+  // Compact drawer toggles for State 2 ("Fix OCR Glitch") and State 4 ("Add into Vendor Master").
+  if (d.svToggle) {
+    const drawer = $('#' + d.svToggle);
+    if (!drawer) return;
+    const open = drawer.hidden;
+    drawer.hidden = !open;
+    b.setAttribute('aria-expanded', String(open));
+    if (open) {
+      drawer.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+      const firstInput = $('input[type="text"], select', drawer);
+      if (firstInput) firstInput.focus();
+    }
+    scheduleTether();
+    return;
+  }
+  if (d.open) {
+    const dlg = $('#' + d.open);
+    if (dlg) {
+      // Pre-fill rejection reason when triggered from a Smart Verdict Card button (States 2/3/4).
+      if (d.rejectReason) {
+        const area = $('textarea[name="reason"]', dlg);
+        if (area) area.value = d.rejectReason;
+      }
+      dlg.showModal();
+    }
+    return;
+  }
   if (b.matches('[data-close]')) b.closest('dialog').close();
   if ((b.id==='confirm'||b.hasAttribute('data-confirm')) && b.form.reportValidity()) {
     b.disabled=true;
@@ -519,6 +546,7 @@ async function poll() {
         const updated=new DOMParser().parseFromString(await result.text(),'text/html');
         $('#main').replaceChildren(...$('#main',updated).childNodes);
         restoreQueueLink();
+        autoLocateSupplier();
       }
     }
   } catch {
@@ -967,3 +995,19 @@ if (document.body.dataset.page === 'queue') {
     try { sessionStorage.setItem(alertKey, connectionAlert.textContent); } catch {}
   });
 }
+
+// Automatically highlight the printed supplier GSTIN/name on the left PDF Light-Table in State 1
+// so the human can verify it visually in a single glance without clicking anything first.
+function autoLocateSupplier() {
+  const card = $('[data-auto-locate]');
+  if (!card) return;
+  const preferred = card.dataset.autoLocate || 'identity';
+  const fallback = preferred === 'identity' ? 'supplier' : 'identity';
+  const fields = all('[data-locate][data-box]');
+  const target = fields.find(f => f.dataset.locate === preferred && f.dataset.box && f.dataset.box !== 'null')
+    || fields.find(f => f.dataset.locate === fallback && f.dataset.box && f.dataset.box !== 'null');
+  if (target) {
+    setTimeout(() => focusField(target), 80);
+  }
+}
+autoLocateSupplier();

@@ -73,18 +73,78 @@ def _edit_distance(a: str, b: str) -> int:
     return prev[-1]
 
 
-def vendor_matches(run, vendors):
-    """Rank loaded workspace vendors against the invoice's printed supplier name & GSTIN for Verify Supplier UI."""
-    from zamp_ap.rules import normalise_name
+_GSTIN_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+
+
+def _gstin_parts(raw: str) -> dict:
+    """Parse an Indian 15-char GSTIN into state code, embedded PAN, and Mod-36 checksum status."""
+    clean = re.sub(r'[^A-Z0-9]', '', str(raw or '').upper())
+    state = clean[:2] if len(clean) >= 2 and clean[:2].isdigit() else ''
+    pan = clean[2:12] if len(clean) >= 12 and re.fullmatch(r'[A-Z]{5}\d{4}[A-Z]', clean[2:12]) else ''
+    checksum_ok = None
+    if len(clean) == 15 and all(ch in _GSTIN_ALPHABET for ch in clean):
+        # Standard GSTIN Mod-36 check digit calculation (alternating factors 1 and 2 on chars 0..13).
+        total = 0
+        for idx, ch in enumerate(clean[:14]):
+            val = _GSTIN_ALPHABET.index(ch) * (1 if idx % 2 == 0 else 2)
+            total += (val // 36) + (val % 36)
+        check_char = _GSTIN_ALPHABET[(36 - (total % 36)) % 36]
+        checksum_ok = (clean[14] == check_char)
+    return dict(clean=clean, state=state, pan=pan, checksum_ok=checksum_ok)
+
+
+def supplier_confirmation_page(run, vendors):
+    """Offer a single attestation only for a unique, unchanged pair on one page."""
+    from zamp_ap.rules import same_supplier_name
+
+    evidence = run.get('evidence', {})
+    name, identity = (evidence.get(k, {}) for k in ('supplier', 'identity'))
+    # Fall back to whichever field carries a page number when only one is missing it,
+    # while still rejecting pairs that explicitly point to two different pages.
+    id_page, name_page = identity.get('page'), name.get('page')
+    page = id_page or name_page
+    if (run.get('status') != 'Needs review' or run.get('requested')
+            or run.get('internal_assignment') or run.get('duplicate_matches')
+            or (run.get('followup') or {}).get('state') == 'dispatched'
+            or (name.get('verified') and identity.get('verified'))
+            or not isinstance(page, int) or not 1 <= page <= run.get('pages', 0)
+            or (id_page is not None and name_page is not None and id_page != name_page)
+            or not identity.get('value') or not name.get('value')):
+        return None
+    matches = [v for v in vendors if v['identity_reference'] == identity['value']]
+    if (len(matches) == 1 and matches[0]['status'].lower() == 'approved'
+            and same_supplier_name(matches[0]['legal_name'], name['value'])):
+        return page
+    return None
+
+
+def vendor_matches(run, vendors, po_lines=None, receipts=None):
+    """Classify the 4-state multi-identifier supplier verdict (suspended / exact_unverified / mismatch / unregistered)."""
+    from zamp_ap.rules import normalise_name, same_supplier_name
 
     ev = run.get('evidence') or {}
     printed_name = str(ev.get('supplier', {}).get('value') or '').strip()
     printed_id = str(ev.get('identity', {}).get('value') or '').strip()
-    clean_id = re.sub(r'[^A-Z0-9]', '', printed_id.upper())
+    p_gst = _gstin_parts(printed_id)
+    clean_id = p_gst['clean']
     identity_verified = bool(ev.get('identity', {}).get('verified'))
     supplier_verified = bool(ev.get('supplier', {}).get('verified'))
     norm_printed = normalise_name(printed_name)
     printed_tokens = set(norm_printed.split()) if norm_printed else set()
+
+    # Collect invoice item codes so open PO/receipt lines can corroborate candidate vendors beyond GSTIN alone.
+    inv_codes = set()
+    for i in range(1, int(run.get('count') or 0) + 1):
+        code = str(ev.get(f'{i}.code', {}).get('value') or '').strip().upper()
+        if code:
+            inv_codes.add(code)
+
+    po_by_vendor = {}
+    for p in po_lines or []:
+        vid = str(p.get('vendor_id') or '')
+        code = str(p.get('item_code') or '').strip().upper()
+        if vid and code:
+            po_by_vendor.setdefault(vid, set()).add(code)
 
     ranked = []
     for v in vendors or []:
@@ -92,7 +152,8 @@ def vendor_matches(run, vendors):
         legal = str(v.get('legal_name') or '')
         ref = str(v.get('identity_reference') or '')
         status = str(v.get('status') or 'approved').capitalize()
-        clean_ref = re.sub(r'[^A-Z0-9]', '', ref.upper())
+        r_gst = _gstin_parts(ref)
+        clean_ref = r_gst['clean']
 
         dist = _edit_distance(clean_id, clean_ref) if (clean_id and clean_ref) else 99
         # Highlight exact mismatch indices when printed and registered IDs share length with <= 3 typos.
@@ -102,46 +163,155 @@ def vendor_matches(run, vendors):
             else []
         )
 
+        # Cross-check independent identifiers: legal name, embedded PAN, state code, and open PO item codes.
         norm_legal = normalise_name(legal)
         legal_tokens = set(norm_legal.split()) if norm_legal else set()
-        name_exact = bool(norm_printed and norm_legal and (norm_printed == norm_legal or norm_printed.replace(' ', '') == norm_legal.replace(' ', '')))
+        name_exact = bool(printed_name and legal and same_supplier_name(printed_name, legal))
         overlap = (len(printed_tokens & legal_tokens) / max(1, len(printed_tokens | legal_tokens))) if (printed_tokens and legal_tokens) else 0.0
+        pan_match = bool(p_gst['pan'] and r_gst['pan'] and p_gst['pan'] == r_gst['pan'])
+        state_match = bool(p_gst['state'] and r_gst['state'] and p_gst['state'] == r_gst['state'])
+        po_overlap_codes = sorted(inv_codes & po_by_vendor.get(vid, set())) if inv_codes else []
+        po_item_overlap = len(po_overlap_codes)
 
         is_exact_id = bool(clean_id and dist == 0)
-        is_close = is_exact_id or (1 <= dist <= 3) or name_exact or overlap >= 0.6
-        if is_exact_id and not (identity_verified and supplier_verified):
+        is_suspended = (status.lower() == 'suspended')
+        # Classify close matches from supplier identity signals only (GSTIN typo, PAN, legal name).
+        # PO item overlap is still displayed as corroborating evidence and tie-breaker, so a brand-new
+        # vendor selling a common SKU still lands cleanly in State 4 (Unknown Vendor).
+        is_close = is_exact_id or (1 <= dist <= 3) or pan_match or name_exact or overlap >= 0.6
+
+        if is_suspended and (is_exact_id or name_exact):
+            hint = 'Suspended in vendor register — KYC hold'
+        elif is_exact_id and not (identity_verified and supplier_verified):
             hint = 'Matches vendor register · confirm PDF reading'
-        elif is_exact_id and status.lower() != 'approved':
-            hint = f'Exact GSTIN match · vendor is {status.lower()}'
         elif is_exact_id:
             hint = 'Exact GSTIN match · check legal name'
         elif dist == 1:
             hint = '1 character differs from PDF GSTIN'
         elif 2 <= dist <= 3:
             hint = f'{dist} characters differ from PDF GSTIN'
+        elif pan_match:
+            hint = 'Embedded PAN matches · GSTIN differs'
         elif not clean_id and (name_exact or overlap >= 0.6):
             hint = 'Similar name · check missing GSTIN on PDF'
         elif name_exact or overlap >= 0.6:
             hint = 'Legal name matches — GSTIN differs'
+        elif po_item_overlap:
+            hint = f'Matches {po_item_overlap} item code{"s" if po_item_overlap != 1 else ""} on open PO'
         else:
             hint = 'Loaded in current dataset'
 
-        # Sort close matches first (smallest GSTIN edit distance, then strongest name overlap, then alphabetical).
-        sort_key = (0 if is_close else 1, dist, -overlap, legal.casefold())
+        # Sort close matches first (suspended exact match or smallest GSTIN edit distance, then name/PO overlap).
+        sort_key = (0 if is_close else 1, 0 if (is_suspended and (is_exact_id or name_exact)) else 1, dist, -po_item_overlap, -overlap, legal.casefold())
         ranked.append((sort_key, dict(
             vendor_id=vid, legal_name=legal, identity_reference=ref, status=status,
-            is_exact_id=is_exact_id, name_exact=name_exact,
+            is_exact_id=is_exact_id, name_exact=name_exact, pan_match=pan_match,
+            state_match=state_match, po_item_overlap=po_item_overlap,
+            po_overlap_codes=po_overlap_codes, is_suspended=is_suspended,
             is_close=is_close, dist=dist, diff_positions=diff_positions, hint=hint,
+            pan=r_gst['pan'], state=r_gst['state'], checksum_ok=r_gst['checksum_ok'],
         )))
 
     ranked.sort(key=lambda item: item[0])
     candidates = [item[1] for item in ranked]
+    top = candidates[0] if candidates else None
+    has_exact_unverified = bool(
+        top and top['is_exact_id'] and not top['is_suspended']
+        and not (identity_verified and supplier_verified)
+    )
+    has_close_match = any(c['is_close'] for c in candidates)
+
+    # Determine the 4-state verdict in strict safety priority order:
+    # 3 (suspended) -> 1 (exact_unverified) -> 2 (mismatch) -> 4 (unregistered).
+    if (run.get('vendor_status') == 'suspended'
+            or (top and top['is_suspended'] and (top['is_exact_id'] or top['name_exact']))):
+        state = 'suspended'
+    elif has_exact_unverified and top and (top['name_exact'] or not printed_name):
+        state = 'exact_unverified'
+    elif has_close_match or (identity_verified and supplier_verified):
+        state = 'mismatch'
+    else:
+        state = 'unregistered'
+
+    # Build side-by-side multi-identifier comparison rows for the Smart Verdict Card.
+    identifiers = []
+    if top and state != 'unregistered':
+        identifiers.append(dict(
+            label='Legal Name', printed=printed_name or 'Missing',
+            register=top['legal_name'],
+            status='ok' if top['name_exact'] else ('bad' if supplier_verified else 'warn'),
+            diff_positions=[],
+        ))
+        identifiers.append(dict(
+            label='GSTIN / ID', printed=printed_id or 'Missing',
+            register=top['identity_reference'],
+            status='ok' if top['is_exact_id'] else ('bad' if identity_verified else 'warn'),
+            diff_positions=top['diff_positions'],
+        ))
+        if p_gst['pan'] or top['pan']:
+            identifiers.append(dict(
+                label='PAN (chars 3–12)', printed=p_gst['pan'] or '—',
+                register=top['pan'] or '—',
+                status='ok' if top['pan_match'] else ('bad' if (p_gst['pan'] and top['pan'] and identity_verified) else 'warn'),
+                diff_positions=[],
+            ))
+        if p_gst['state'] or top['state']:
+            identifiers.append(dict(
+                label='State Code', printed=p_gst['state'] or '—',
+                register=top['state'] or '—',
+                status='ok' if top['state_match'] else ('bad' if (p_gst['state'] and top['state'] and identity_verified) else 'warn'),
+                diff_positions=[],
+            ))
+        if p_gst['checksum_ok'] is not None:
+            identifiers.append(dict(
+                label='GSTIN Checksum', printed='Valid Mod-36' if p_gst['checksum_ok'] else 'Invalid digit',
+                register='Valid Mod-36' if top['checksum_ok'] else 'Check register',
+                status='ok' if p_gst['checksum_ok'] else 'warn',
+                diff_positions=[],
+            ))
+        if po_lines is not None and inv_codes:
+            identifiers.append(dict(
+                label='Open PO Items', printed=f'{len(inv_codes)} item(s) on PDF',
+                register=f"{top['po_item_overlap']} matching" if top['po_item_overlap'] else 'No overlap',
+                status='ok' if top['po_item_overlap'] else 'info',
+                diff_positions=[],
+            ))
+
+    # Count STRICTLY VERIFIED mismatches only (never unverified OCR misses) for the State 2 >2 Auto-Reject rule.
+    mismatch_reasons = []
+    if state == 'mismatch' and top:
+        if supplier_verified and printed_name and not top['name_exact']:
+            mismatch_reasons.append(f"Legal name mismatch ({printed_name} vs {top['legal_name']})")
+        if identity_verified and printed_id and not top['is_exact_id']:
+            mismatch_reasons.append(f"GSTIN mismatch ({printed_id} vs {top['identity_reference']})")
+        for chk in run.get('checks') or []:
+            if chk.get('ok') is False:
+                cname = str(chk.get('name') or '')
+                if cname.startswith('Line ') and (cname.endswith('Net price') or cname.endswith('Extension')):
+                    mismatch_reasons.append(f"{cname}: {chk.get('detail', '')}")
+                elif cname.startswith(('Receipt ', 'Order ')):
+                    mismatch_reasons.append(f"{cname}: {chk.get('detail', '')}")
+    auto_reject = (state == 'mismatch' and len(mismatch_reasons) > 2)
+
+    printed = dict(
+        name=printed_name, gstin=printed_id, state=p_gst['state'],
+        pan=p_gst['pan'], checksum_ok=p_gst['checksum_ok'],
+        page=ev.get('identity', {}).get('page') or ev.get('supplier', {}).get('page') or 1,
+    )
+
     return dict(
-        has_exact_unverified=any(c['is_exact_id'] for c in candidates) and not (identity_verified and supplier_verified),
+        state=state,
+        has_exact_unverified=has_exact_unverified,
         exact_unverified_field='identity' if not identity_verified else 'supplier',
-        has_close_match=any(c['is_close'] for c in candidates),
+        has_close_match=has_close_match,
         total_vendors=len(candidates),
         candidates=candidates,
+        top_vendor=top if state != 'unregistered' else None,
+        identifiers=identifiers,
+        mismatch_reasons=mismatch_reasons,
+        mismatch_count=len(mismatch_reasons),
+        auto_reject=auto_reject,
+        printed=printed,
     )
 
 

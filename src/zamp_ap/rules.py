@@ -18,6 +18,10 @@ def same_supplier_name(a,b):
     na,nb=normalise_name(a),normalise_name(b)
     return bool(na and nb and (na==nb or na.replace(' ','')==nb.replace(' ','')))
 
+def _norm_unit(value):
+    # Normalize trailing punctuation and casing (e.g. 'NOS.' vs 'NOS') so OCR punctuation dots do not block matching.
+    return str(value or '').strip().rstrip('.').upper()
+
 GST=re.compile(r'\b(CGST|SGST|UTGST|IGST)\b',re.I)
 AMOUNT=r'((?:\d+|\d{1,3}(?:,\d{2,3})*,\d{3})(?:\.\d{1,2})?)'
 
@@ -275,7 +279,7 @@ def review(state,r,now,advance=None):
         def get(k): return read(f'{i}.{k}')
         candidates=[(p,h) for p in data['PO_Lines'] for h in data['Receipts']
             if key(h)==key(p) and p['vendor_id']==vid and p['buyer_id']==read('buyer')
-            and p['item_code']==get('code') and p['unit']==get('unit')
+            and p['item_code']==get('code') and _norm_unit(p['unit'])==_norm_unit(get('unit'))
             and (not get('po') or p['po_id']==get('po')) and (not get('receipt') or h['receipt_id']==get('receipt'))]
         # Only implicit links may discard exhausted history. Keep partial
         # receipts visible for shortage checks and never override a printed reference.
@@ -462,6 +466,18 @@ def review(state,r,now,advance=None):
           f"{count} positive claims in last five · {cash(amount)} in 30 days · review at 3 claims or ₹5,000")
     r['ambiguous_links']=ambiguities
     r['vendor_status']=vendor['status'].lower() if vendor else ''
+    # Also resolve raw printed GSTIN/name against the register (without trusting it for auto-clearance)
+    # so suspended vendors like Krishna Marketing trigger State 3 even when OCR leaves the scan unverified.
+    raw_id=re.sub(r'[^A-Z0-9]','',str(e.get('identity',{}).get('value') or '').upper())
+    raw_name=str(e.get('supplier',{}).get('value') or '').strip()
+    matched_vendor=vendor or next(
+        (v for v in data['Vendors']
+         if (raw_id and re.sub(r'[^A-Z0-9]','',str(v.get('identity_reference') or '').upper())==raw_id)
+         or (raw_name and same_supplier_name(v.get('legal_name',''),raw_name))),
+        None,
+    )
+    r['matched_vendor_id']=matched_vendor['vendor_id'] if matched_vendor else ''
+    r['matched_vendor_status']=matched_vendor['status'].lower() if matched_vendor else ''
     r.update(checks=checks,usage=usage,alloc=alloc,vendor=vid,competition={},snapshot=state['version'],
              status='Duplicate blocked' if duplicate else 'Ready' if all(c['ok'] for c in checks) else 'Needs review')
 
@@ -516,7 +532,7 @@ def open_record_question(r,bad):
         for h in records['receipts']: receipts[key(h)].append(h)
         if field('unit').get('verified') and not field('qty').get('verified'):
             options=[p['po_id']+'/'+h['receipt_id'] for p in orders for h in receipts[key(p)]
-                     if p['unit']==field('unit')['value']==h['unit'] and D(h['free'])>0]
+                     if _norm_unit(p['unit'])==_norm_unit(field('unit')['value'])==_norm_unit(h['unit']) and D(h['free'])>0]
             if len(options)>1:
                 return ('Confirm order','Procurement',
                         f"Line {i}: multiple open records for {item}: "+', '.join(options)+

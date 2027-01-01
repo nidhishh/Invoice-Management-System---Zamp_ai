@@ -60,7 +60,10 @@
 {% set failed=findings|map(attribute='name')|list %}
 {% set source_missing='Procurement sync' in failed %}
 {% set supplier_missing='Supplier' in failed and not r.internal_assignment and r.vendor_status!='suspended' %}
-{% if supplier_missing %}{% set vm=review_ui.vendor_matches(r, s.data.Vendors) %}{% endif %}
+{% set check_supplier='Supplier' in failed or r.vendor_status=='suspended' or r.matched_vendor_status=='suspended' %}
+{% if check_supplier %}{% set vm=review_ui.vendor_matches(r, s.data.Vendors, s.data.PO_Lines, s.data.Receipts) %}{% endif %}
+{% set is_suspended_verdict=check_supplier and vm is defined and vm.state=='suspended' %}
+{% set supplier_page=review_ui.supplier_confirmation_page(r,s.data.Vendors) if supplier_missing and not is_suspended_verdict and actor=='AP executive' else none %}
 <div class="invoice-totals">
 {% for label,value,state in review_ui.amount_summary(r) %}
 {# Use alias "total" instead of raw key "gross" in the top review panel to keep internal jargon out of the panel HTML. #}
@@ -90,9 +93,9 @@
 <h3>Procurement records unavailable</h3>
 <p>{{s.sync_error or 'Refresh the purchasing source or import a validated workbook.'}}</p>
 {% if supplier_missing %}<p>Supplier match pending &middot; {{e.supplier.value or 'Unknown supplier'}} &middot; {{e.identity.value or 'Supplier ID missing'}}</p>{% endif %}
-{% elif r.status=='Needs review' and r.vendor_status=='suspended' %}
-<h3>Vendor is suspended</h3>
-<p>Vendor {{r.vendor}} ({{e.supplier.value}}) is suspended on hold. Confirm vendor status with Procurement before processing.</p>
+{% elif r.status=='Needs review' and (r.vendor_status=='suspended' or is_suspended_verdict) %}
+<h3>Suspended Vendor &mdash; KYC Hold</h3>
+<p>{% if vm is defined and vm.top_vendor %}{{vm.top_vendor.legal_name}} ({{vm.top_vendor.identity_reference}}){% else %}{{e.supplier.value}} ({{r.vendor or e.identity.value}}){% endif %} is marked <strong>Suspended</strong> in the vendor register. Do not process or edit details &mdash; reject this invoice.</p>
 {% elif task.excess %}
 {% set higher=priced|selectattr('delta','gt',0)|list %}
 <h3>The supplier charged {{cash(task.excess)}} too much</h3>
@@ -104,12 +107,18 @@
 {% elif link %}<h3>The invoice has no PO number</h3><p>Only {{link.po}} covers all {{link.qty}} units on this invoice. Receipt {{link.receipt}} shows {{link.available}} units received but not yet billed.</p>
 {% elif case.steps and case.steps|selectattr('tool','equalto','search_pos')|list and task.target=='Procurement' %}<h3>Confirm the purchase order</h3><p>{{case.reason}}</p>
 {% elif r.status=='Needs review' and supplier_missing %}
-{% if vm.has_exact_unverified %}
-<h3>Confirm supplier reading on PDF</h3>
-<p>{% if vm.candidates[0].name_exact %}{{e.supplier.value}} ({{e.identity.value}}){% else %}GSTIN {{e.identity.value}}{% endif %} matches your vendor register, but the scan reading needs confirmation against the PDF.</p>
+{% if vm.state=='exact_unverified' %}
+<h3>Confirm supplier identifier on PDF</h3>
+<p>{% if vm.top_vendor and vm.top_vendor.name_exact %}{{e.supplier.value}} ({{e.identity.value}}){% else %}GSTIN {{e.identity.value}}{% endif %} matches your approved vendor register. Check the highlighted value on the PDF, then accept or email the supplier.</p>
+{% elif vm.state=='mismatch' and vm.auto_reject %}
+<h3>Auto-Reject &mdash; more than 2 mismatches</h3>
+<p>Detected {{vm.mismatch_count}} verified discrepancies across supplier identifiers and 3-way matching checks. Review and confirm rejection below.</p>
+{% elif vm.state=='mismatch' %}
+<h3>Supplier identifier mismatch</h3>
+<p>Compare the printed details against the closest match in your vendor register, then fix the OCR glitch, email the supplier, or reject.</p>
 {% else %}
-<h3>Supplier could not be matched</h3>
-<p>Compare {{e.supplier.value or 'the printed name'}} and {{e.identity.value or 'the supplier ID'}} with the vendor register.</p>
+<h3>Supplier not in Vendor Master</h3>
+<p>{{e.supplier.value or 'This supplier'}} ({{e.identity.value or 'missing ID'}}) was not found among your {{vm.total_vendors}} loaded vendor{{'' if vm.total_vendors==1 else 's'}}. Add them to Vendor Master or reject.</p>
 {% endif %}
 {% elif r.round_review and not r.round_verified %}<h3>Verify the round-off</h3><p>{{r.round_review.claim}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Limit &plusmn;&#8377;1</p>
 {% elif diag_issues and task.target=='AP' %}
@@ -118,94 +127,120 @@
 {% if case.mode and 'incomplete' in case.mode %}<p>Automatic investigation stopped before completing these checks.</p>{% endif %}
 {% else %}<h3>{{task.action}}</h3><p>{{task.why}}</p>{% endif %}
 </div></div>
-{# Inline right-pane Supplier Verification Panel: keeps the left PDF Light-Table 100% unobstructed while comparing against the loaded Vendor Register. #}
-{% if active and not task.waiting and supplier_missing %}
+{# Inline 4-State Multi-Identifier Smart Verdict Card (Concept A): visible immediately, left PDF Light-Table stays unobstructed. #}
+{% if active and not task.waiting and not r.requested and check_supplier and vm is defined and not source_missing and (supplier_missing or is_suspended_verdict) %}
 {% set sv_field=vm.exact_unverified_field if vm.has_exact_unverified else 'identity' %}
-<section class="sv-panel" id="supplier-verify-panel" aria-label="Verify supplier against vendor register" hidden>
-<div class="sv-head">
+<section class="sv-verdict-card is-{{vm.state}}{{' is-auto-reject' if vm.auto_reject else ''}}" id="supplier-verdict-card" data-sv-state="{{vm.state}}" {% if vm.state=='exact_unverified' %}data-auto-locate="{{sv_field}}"{% endif %} aria-label="Supplier verification verdict">
+<div class="sv-verdict-head">
 <div class="sv-head-title">
-<strong>Verify supplier against register</strong>
+<strong>{% if vm.state=='suspended' %}State 3 &middot; KYC Stop (Suspended Vendor){% elif vm.state=='exact_unverified' %}State 1 &middot; Check Highlighted Identifier{% elif vm.state=='mismatch' and vm.auto_reject %}State 2 &middot; Auto-Reject (&gt;2 Mismatches){% elif vm.state=='mismatch' %}State 2 &middot; Identifier Mismatch{% else %}State 4 &middot; Unknown Vendor{% endif %}</strong>
 <span class="sv-dataset-chip">{{s.dataset}} &middot; {{vm.total_vendors}} vendor{{'' if vm.total_vendors==1 else 's'}}</span>
 </div>
-<button type="button" class="sv-close" data-sv-close aria-label="Close supplier verification panel">{{icon('x',15)}}</button>
+{% if vm.state in ('exact_unverified','mismatch') %}<button type="button" class="sv-locate-btn" data-locate="{{sv_field}}" title="Highlight printed identifier on PDF">{{icon('scan-line',13)}} Highlight on PDF</button>{% endif %}
 </div>
-<div class="sv-body">
-<div class="sv-printed" id="sv-printed-anchor" data-locate="{{sv_field}}" title="Check the printed supplier details on the PDF">
+<div class="sv-verdict-body">
+{% if vm.state=='suspended' %}
+<div class="sv-stop-summary">
 <div>
-<small>Read from source PDF</small>
-<b>{{e.supplier.value or 'Supplier name missing'}}</b>
+<small>Matched Vendor Register Record</small>
+<b>{{vm.top_vendor.legal_name if vm.top_vendor else (e.supplier.value or 'Unknown')}}</b>
+<span class="mono">{{vm.top_vendor.identity_reference if vm.top_vendor else (e.identity.value or 'ID missing')}}</span>
 </div>
-<span class="sv-gstin-pill">{{e.identity.value or 'ID missing'}}</span>
+<span class="sv-status-pill is-bad">Suspended</span>
 </div>
-{% if vm.has_exact_unverified %}
-<div class="sv-diagnosis is-exact">
-<div>
-<strong>Exact match in vendor register — confirm PDF reading</strong>
-<p>Check the printed {{'GSTIN' if sv_field=='identity' else 'supplier name'}} on the PDF before confirming. The register alone cannot verify the scan.</p>
+<p class="sv-note">Editing and supplier verification are disabled for suspended vendors to enforce KYC compliance.</p>
+<div class="sv-action-row">
+<button type="button" class="sv-btn-danger" data-open="reject" data-reject-reason="Vendor is suspended in Vendor Register (KYC hold)">Reject (Suspended Vendor)</button>
 </div>
+{% elif vm.state=='exact_unverified' %}
+<div class="sv-id-grid" aria-label="Printed versus company records comparison">
+<div class="sv-id-head"><span>Identifier</span><span>Printed on Invoice</span><span>Company Records</span></div>
+{% for idr in vm.identifiers %}
+<div class="sv-id-row">
+<span class="sv-id-label">{{idr.label}}</span>
+<span class="mono sv-id-val">{{idr.printed}}</span>
+<span class="mono sv-id-val"><span class="sv-id-dot is-{{idr.status}}" aria-hidden="true"></span>{{idr.register}}</span>
 </div>
-{% elif vm.has_close_match %}
-<div class="sv-diagnosis is-typo">
-<div>
-<strong>Possible GSTIN or name typo detected</strong>
-<p>Compare the PDF with the vendor details below. Use a registered GSTIN only if it matches the printed value.</p>
-</div>
-</div>
-{% else %}
-<div class="sv-diagnosis">
-<div>
-<strong>Not found in your loaded vendor register</strong>
-<p>None of your {{vm.total_vendors}} loaded vendor{{'' if vm.total_vendors==1 else 's'}} match {{e.supplier.value or 'this supplier'}} ({{e.identity.value or 'missing ID'}}). Upload their Vendor &amp; PO sheet or ask Procurement to onboard them.</p>
-</div>
-<a class="primary sv-import-btn" href="/imports">Import Vendor / PO Sheet &rarr;</a>
-</div>
-{% endif %}
-<div>
-<div class="sv-reg-head">
-<h3>Loaded vendors (<span data-sv-count>{{vm.total_vendors}}</span>)</h3>
-{% if vm.total_vendors > 3 %}<input type="search" class="sv-search" data-sv-search placeholder="Filter vendor or GSTIN..." aria-label="Filter registered vendors">{% endif %}
-</div>
-<div class="sv-vendor-list">
-{% for v in vm.candidates %}
-<div class="sv-vendor-row {{'is-match' if v.is_close else ''}}" data-sv-vendor="{{(v.legal_name ~ ' ' ~ v.identity_reference)|lower}}">
-<div class="sv-vendor-info">
-<b>{{v.legal_name}}</b>
-<div class="sv-vendor-meta">
-<span>{% if v.diff_positions %}{% for ch in v.identity_reference %}{% if loop.index0 in v.diff_positions %}<span class="diff-char">{{ch}}</span>{% else %}{{ch}}{% endif %}{% endfor %}{% else %}{{v.identity_reference}}{% endif %}</span>
-<span>&middot; {{v.status}}</span>
-{% if v.is_close %}<span class="sv-hint-chip">{{v.hint}}</span>{% endif %}
-</div>
-</div>
-{% set exact_pick=v.is_exact_id and vm.has_exact_unverified %}
-<button type="button" class="{{'sv-pick-primary' if v.is_close else 'secondary sv-pick-btn'}}" data-pick-gstin="{{v.identity_reference}}" data-pick-name="{{v.legal_name}}" data-pick-field="{{sv_field if exact_pick else 'identity'}}" data-pick-exact="{{1 if exact_pick else 0}}" {% if v.status|lower!='approved' %}disabled{% endif %}>{{'Confirm printed value' if exact_pick else 'Use this GSTIN' if v.is_close else 'Use GSTIN'}}</button>
-</div>
-{% else %}
-<div class="sv-vendor-row"><span class="muted text-xs">No vendors loaded in this workspace.</span></div>
 {% endfor %}
 </div>
+<div class="sv-action-row">
+{% if supplier_page and actor=='AP executive' %}
+<form method="post" action="/claims/{{r.id}}/verify-supplier">{{hidden(r)}}
+<button class="sv-btn-forest" type="submit" name="confirmed" value="supplier-pdf">Accept &amp; Verify Supplier</button>
+</form>
+{% endif %}
+<form method="post" action="/claims/{{r.id}}/verify-supplier-email">{{hidden(r)}}
+<button class="secondary" type="submit">Can&rsquo;t verify &middot; Email Supplier</button>
+</form>
+</div>
+{% elif vm.state=='mismatch' %}
+<div class="sv-id-grid" aria-label="Multi-identifier mismatch comparison">
+<div class="sv-id-head"><span>Identifier</span><span>Printed on Invoice</span><span>Closest Register Match</span></div>
+{% for idr in vm.identifiers %}
+<div class="sv-id-row">
+<span class="sv-id-label">{{idr.label}}</span>
+<span class="mono sv-id-val">{{idr.printed}}</span>
+<span class="mono sv-id-val"><span class="sv-id-dot is-{{idr.status}}" aria-hidden="true"></span>{% if idr.diff_positions %}{% for ch in idr.register %}{% if loop.index0 in idr.diff_positions %}<span class="diff-char">{{ch}}</span>{% else %}{{ch}}{% endif %}{% endfor %}{% else %}{{idr.register}}{% endif %}</span>
+</div>
+{% endfor %}
+</div>
+{% if vm.auto_reject %}
+<div class="sv-auto-reject-box">
+<strong>{{vm.mismatch_count}} verified mismatches exceed the auto-reject threshold (&gt; 2)</strong>
+<ul>{% for msg in vm.mismatch_reasons %}<li>{{msg}}</li>{% endfor %}</ul>
+</div>
+<div class="sv-action-row">
+<button type="button" class="sv-btn-danger" data-open="reject" data-reject-reason="Auto-rejected: {{vm.mismatch_count}} verified mismatches ({{vm.mismatch_reasons|join('; ')}})">Confirm Auto-Reject</button>
+</div>
+{% else %}
+<div class="sv-action-row">
+{% if actor=='AP executive' %}<button type="button" class="primary" data-sv-toggle="sv-ocr-fix-drawer" aria-expanded="false" aria-controls="sv-ocr-fix-drawer">Fix OCR Glitch</button>{% endif %}
+<form method="post" action="/claims/{{r.id}}/verify-supplier-email">{{hidden(r)}}
+<button class="secondary" type="submit">Email Supplier to Verify</button>
+</form>
+<button type="button" class="quiet-reject sv-inline-reject" data-open="reject" data-reject-reason="Supplier identifier mismatch with vendor register">Reject</button>
 </div>
 {% if actor=='AP executive' %}
-<details class="sv-correct-box" id="sv-correct-details" {% if vm.has_close_match %}open{% endif %}>
-<summary>{{'Confirm printed supplier details' if vm.has_exact_unverified else 'Edit printed GSTIN or supplier name (if PDF was misread)'}}</summary>
+<div class="sv-drawer" id="sv-ocr-fix-drawer" hidden>
 <form class="sv-correct-form" method="post" action="/claims/{{r.id}}/corrections">{{hidden(r)}}
 <input type="hidden" name="page" value="{{e[sv_field].page or 1}}">
 <div class="sv-form-row">
 <select name="field" aria-label="Supplier field to correct" data-sv-field>
-<option value="identity" data-sv-page="{{e.identity.page or 1}}" data-sv-init="{{e.identity.value or ''}}" {% if sv_field=='identity' %}selected{% endif %}>Supplier GSTIN / ID</option>
-<option value="supplier" data-sv-page="{{e.supplier.page or 1}}" data-sv-init="{{e.supplier.value or ''}}" {% if sv_field=='supplier' %}selected{% endif %}>Supplier Legal Name</option>
+<option value="identity" data-sv-page="{{e.identity.page or 1}}" data-sv-init="{{vm.top_vendor.identity_reference if vm.top_vendor else (e.identity.value or '')}}" {% if sv_field=='identity' %}selected{% endif %}>Supplier GSTIN / ID</option>
+<option value="supplier" data-sv-page="{{e.supplier.page or 1}}" data-sv-init="{{vm.top_vendor.legal_name if vm.top_vendor else (e.supplier.value or '')}}" {% if sv_field=='supplier' %}selected{% endif %}>Supplier Legal Name</option>
 </select>
-<input type="text" name="value" required class="mono" value="{{e[sv_field].value or ''}}" placeholder="Verified value from PDF" data-sv-value>
+<input type="text" name="value" required class="mono" value="{{(vm.top_vendor.identity_reference if sv_field=='identity' else vm.top_vendor.legal_name) if vm.top_vendor else (e[sv_field].value or '')}}" placeholder="Verified value from PDF" data-sv-value>
 </div>
-<input type="text" name="reason" required placeholder="Reason for correction" data-sv-reason>
-<label class="sv-check"><input type="checkbox" name="confirmed" required data-sv-confirm><span>I verified this value directly against the source PDF</span></label>
-<div class="actions"><button class="btn-approve primary">Save correction &amp; recheck</button></div>
+<input type="text" name="reason" required value="Corrected OCR glitch to match verified vendor register" placeholder="Reason for correction" data-sv-reason>
+<label class="sv-check"><input type="checkbox" name="confirmed" required data-sv-confirm><span>I verified this printed value directly on the source PDF</span></label>
+<div class="actions"><button class="sv-btn-forest" type="submit">Save Correction &amp; Recheck</button></div>
 </form>
-</details>
-{% endif %}
-<div class="sv-footer">
-<span>New suppliers are onboarded via Data Import or Procurement.</span>
-<button type="button" class="link" data-ask-procurement data-sv-supplier="{{e.supplier.value or ''}}" data-sv-gstin="{{e.identity.value or ''}}" data-sv-inv="{{title}}">Ask Procurement to onboard supplier &rarr;</button>
 </div>
+{% endif %}
+{% endif %}
+{% else %}
+<div class="sv-id-grid" aria-label="Extracted unknown supplier details">
+<div class="sv-id-row"><span class="sv-id-label">Legal Name</span><span class="mono sv-id-val">{{vm.printed.name or 'Missing'}}</span><span class="sv-status-pill">Not in register</span></div>
+<div class="sv-id-row"><span class="sv-id-label">GSTIN / ID</span><span class="mono sv-id-val">{{vm.printed.gstin or 'Missing'}}</span><span class="mono sv-id-meta">{% if vm.printed.state %}State {{vm.printed.state}}{% endif %}{% if vm.printed.pan %} &middot; PAN {{vm.printed.pan}}{% endif %}</span></div>
+</div>
+<div class="sv-action-row">
+{% if actor=='AP executive' %}<button type="button" class="primary" data-sv-toggle="sv-add-vendor-drawer" aria-expanded="false" aria-controls="sv-add-vendor-drawer">Add into Vendor Master</button>{% endif %}
+<button type="button" class="sv-btn-danger" data-open="reject" data-reject-reason="Supplier not registered in Vendor Master">Reject</button>
+</div>
+{% if actor=='AP executive' %}
+<div class="sv-drawer" id="sv-add-vendor-drawer" hidden>
+<form class="sv-correct-form" method="post" action="/claims/{{r.id}}/add-vendor">{{hidden(r)}}
+<input type="hidden" name="page" value="{{vm.printed.page}}">
+<div class="sv-form-row is-equal">
+<label class="sv-field-label">Legal Name<input type="text" name="legal_name" required maxlength="200" value="{{vm.printed.name or ''}}" placeholder="Supplier legal name"></label>
+<label class="sv-field-label">GSTIN / Supplier ID<input type="text" name="identity_reference" required minlength="5" maxlength="32" class="mono" value="{{vm.printed.gstin or ''}}" placeholder="15-character GSTIN"></label>
+</div>
+<p class="sv-note">Appends this supplier as <strong>Approved</strong> in the active Vendor Master and immediately re-runs 3-way matching.</p>
+<div class="actions"><button class="sv-btn-forest" type="submit">Confirm &amp; Add to Vendor Master</button></div>
+</form>
+</div>
+{% endif %}
+{% endif %}
 </div>
 </section>
 {% endif %}
@@ -242,7 +277,8 @@
 <p><b>Quantity</b> &middot; Billed units must be covered by available order and receipt quantities.</p>
 <p><b>Round-off</b> &middot; Up to &plusmn;&#8377;1. Ambiguous readings require verification.</p></details>
 {# Sticky Obsidian Audit Lock Bar pins the primary resolution & approval actions cleanly at the base of the ledger. #}
-<div class="actions choice-actions audit-lock-bar">
+{# When the inline 4-State Smart Verdict Card is active, switch the bar to static so it never overlaps lower card rows. #}
+<div class="actions choice-actions audit-lock-bar{{' is-static' if (is_suspended_verdict or (supplier_missing and vm is defined and vm.state in ('exact_unverified','mismatch','unregistered'))) else ''}}">
 {% if r.status=='Needs review' %}<button class="secondary" disabled title="Resolve outstanding checks before approval">Accept</button>{% endif %}
 {% if r.status=='Ready' %}<button class="primary" data-open="approve">{{'Review competing claims' if r.competition else 'Accept'}}</button>
 {% elif r.status=='Needs review' %}
@@ -259,9 +295,15 @@
 {% elif link %}<button class="primary" data-open="confirm-link">Review match with {{link.po}}</button>
 <dialog id="confirm-link"><form method="post" class="stack" action="/claims/{{r.id}}/accept-link">{{hidden(r)}}<h2>Confirm {{link.po}} and {{link.receipt}}</h2><p>This checks the invoice again without approving it.</p><label>Why is this the right order?<input required name="reason"></label><div class="actions"><button class="secondary" type="button" data-close>Cancel</button><button class="primary">Confirm {{link.po}} / {{link.receipt}} and recheck</button></div></form></dialog>
 {% elif task.target!='AP' or task.excess %}<button class="primary" onclick="document.getElementById('more').open=true;document.getElementById('clarification').open=true;document.getElementById('vendor-draft').focus()">{{'Review correction request' if task.excess else 'Ask ' ~ task.target|lower ~ ' to confirm'}}</button>
-{% elif not r.duplicate_matches %}{% if supplier_missing %}<button type="button" class="primary" data-supplier-panel aria-expanded="false" aria-controls="supplier-verify-panel">Verify supplier</button>{% else %}<button class="primary" data-verify-fields>Verify readings</button>{% endif %}{% endif %}
+{% elif not r.duplicate_matches %}{% if is_suspended_verdict %}
+<span class="sv-lock-hint">KYC hold &mdash; reject suspended vendor</span>
+{% elif supplier_missing and vm is defined and vm.state=='exact_unverified' %}
+<span class="sv-lock-hint">Review highlighted identifier above</span>
+{% elif supplier_missing and vm is defined and vm.state in ('mismatch','unregistered') %}
+<span class="sv-lock-hint">Resolve supplier verdict above</span>
+{% else %}<button class="primary" data-verify-fields>Verify readings</button>{% endif %}{% endif %}
 {% endif %}
-<button class="quiet-reject" data-open="reject">Reject</button></div>
+<button class="{{'sv-btn-danger' if is_suspended_verdict else 'quiet-reject'}}" data-open="reject" {% if is_suspended_verdict %}data-reject-reason="Vendor is suspended in Vendor Register (KYC hold)"{% endif %}>{{'Reject (Suspended)' if is_suspended_verdict else 'Reject'}}</button></div>
 {% endif %}
 </section>
 {% set history=review_ui.timeline(r,s.runs) %}

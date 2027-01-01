@@ -1630,6 +1630,13 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
 .sv-correct-box > summary { padding: 10px 13px; font-size: 12px; background: transparent; border: 0; color: var(--ink-2); }
 .sv-correct-form { padding: 0 13px 13px; display: flex; flex-direction: column; gap: 9px; }
 .sv-form-row { display: grid; grid-template-columns: 165px minmax(0, 1fr); gap: 8px; }
+/* Equal/generous split for State 4 Add-to-Vendor-Master form so legal names never truncate. */
+.sv-form-row.is-equal { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
+.sv-id-grid .diff-char {
+  background: var(--vermilion-bg);
+  color: var(--vermilion);
+  border: 1px solid var(--vermilion-line);
+}
 .sv-check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink); cursor: pointer; }
 .sv-footer {
   padding-top: 10px;
@@ -1641,6 +1648,193 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
   flex-wrap: wrap;
   font-size: 12px;
   color: var(--muted);
+}
+
+/* 4-State Multi-Identifier Smart Verdict Card (Concept A) */
+.sv-verdict-card {
+  margin-top: 14px;
+  border: 1px solid var(--vel-line-strong);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--vel-sheet);
+  box-shadow: 0 6px 18px rgba(14, 17, 22, 0.08);
+}
+.sv-verdict-card.is-exact { border-color: var(--brass-line); }
+.sv-verdict-card.is-mismatch { border-color: var(--brass-line); }
+.sv-verdict-card.is-suspended,
+.sv-verdict-card.is-auto-reject { border-color: var(--vermilion-line); }
+.sv-verdict-head {
+  background: var(--obs-bg);
+  color: var(--obs-ink);
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sv-verdict-card.is-suspended .sv-verdict-head,
+.sv-verdict-card.is-auto-reject .sv-verdict-head {
+  background: #2C1417;
+  border-bottom: 1px solid #6E2B31;
+}
+.sv-verdict-head strong {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 400;
+  color: var(--obs-ink);
+}
+.sv-locate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 4px;
+  border: 1px solid var(--obs-line);
+  background: var(--obs-bar);
+  color: var(--obs-brass);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+.sv-locate-btn:hover { background: var(--obs-hover); border-color: var(--obs-brass); }
+.sv-verdict-body { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.sv-stop-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 5px;
+  background: var(--vermilion-bg);
+  border: 1px solid var(--vermilion-line);
+}
+.sv-stop-summary small {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--vermilion);
+}
+.sv-stop-summary b { display: block; font-size: 14px; color: var(--ink); margin-top: 2px; }
+.sv-stop-summary span.mono { font-size: 12px; color: var(--ink-2); }
+.sv-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 650;
+  background: var(--vel-pin);
+  border: 1px solid var(--vel-line-strong);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.sv-status-pill.is-bad {
+  background: var(--vermilion);
+  border-color: var(--vermilion);
+  color: #FFFFFF;
+}
+.sv-id-grid {
+  border: 1px solid var(--vel-line);
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--vel-pin);
+}
+.sv-id-head {
+  display: grid;
+  grid-template-columns: 126px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 7px 11px;
+  background: var(--vel-hover);
+  border-bottom: 1px solid var(--vel-line);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.sv-id-row {
+  display: grid;
+  grid-template-columns: 126px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  padding: 8px 11px;
+  border-top: 1px solid var(--vel-line);
+  background: var(--vel-sheet);
+  font-size: 12px;
+}
+.sv-id-row:first-of-type { border-top: 0; }
+.sv-id-label { color: var(--muted); font-size: 11.5px; font-weight: 550; }
+.sv-id-val { color: var(--ink); overflow-wrap: anywhere; display: inline-flex; align-items: center; gap: 6px; }
+.sv-id-meta { font-size: 11px; color: var(--muted); }
+.sv-id-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--muted);
+}
+.sv-id-dot.is-ok { background: var(--forest); }
+.sv-id-dot.is-warn { background: var(--brass-accent); }
+.sv-id-dot.is-bad { background: var(--vermilion-accent); }
+.sv-id-dot.is-info { background: #64748B; }
+.sv-auto-reject-box {
+  padding: 11px 13px;
+  border-radius: 5px;
+  border: 1px solid var(--vermilion-line);
+  background: var(--vermilion-bg);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.sv-auto-reject-box strong { color: var(--vermilion); display: block; margin-bottom: 5px; }
+.sv-auto-reject-box ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; color: var(--ink-2); }
+.sv-action-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sv-action-row form { margin: 0; }
+.sv-btn-forest {
+  padding: 8px 14px;
+  border-radius: 5px;
+  background: var(--forest);
+  color: #FFFFFF;
+  border: 1px solid var(--forest);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.sv-btn-forest:hover { background: var(--forest-hover); }
+.sv-btn-danger {
+  padding: 8px 14px;
+  border-radius: 5px;
+  background: var(--vermilion-accent);
+  color: #FFFFFF;
+  border: 1px solid var(--vermilion-accent);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.sv-btn-danger:hover { background: #A82E20; }
+.sv-inline-reject { margin-left: auto; color: var(--vermilion); font-size: 12.5px; font-weight: 600; }
+.sv-drawer {
+  padding: 12px 13px;
+  border: 1px solid var(--vel-line);
+  border-radius: 5px;
+  background: var(--vel-pin);
+}
+.sv-field-label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--ink-2); font-weight: 600; }
+.sv-note { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.sv-lock-hint { font-family: var(--font-mono); font-size: 11px; color: var(--obs-muted); flex: 1; }
+/* Avoid sticky overlay hiding lower verdict rows when the 4-state verdict card owns its own actions. */
+#review .choice-actions.audit-lock-bar.is-static {
+  position: static;
+  box-shadow: none;
+  margin-top: 16px;
 }
 
 /* =============================================================================
@@ -1681,6 +1875,9 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
   .metrics.impact button { border-bottom: 1px solid var(--vel-line); }
   .schema-grid { grid-template-columns: 1fr; }
   .sv-form-row { grid-template-columns: 1fr; }
+  .sv-id-head, .sv-id-row { grid-template-columns: 1fr; gap: 3px; }
+  .sv-id-head { display: none; }
+  .sv-inline-reject { margin-left: 0; }
 }
 @media (max-width: 620px) {
   body, body.rail-collapsed { --side: 0px; }

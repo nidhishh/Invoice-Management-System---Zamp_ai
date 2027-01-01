@@ -762,6 +762,67 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             worker.follow(s,r,'dispatch',dict(to='Supplier',confirmed=True),False,require)
             r['requested']=now()
             r['events'].append([r['requested'],reviewer+' confirmed a supplier request was sent. Decision pending.'])
+        elif action=='verify-supplier-email' and rid:
+            # States 1 & 2: when the human cannot confirm the printed identifier or it mismatches records,
+            # dispatch a structured verification request directly to the supplier and move to Waiting.
+            require(r['status']=='Needs review' and not r.get('child') and not r.get('requested'),
+                    'Only open reviews can email the supplier for verification.')
+            inv_no=str(r['evidence'].get('invoice',{}).get('value') or r['name'])
+            sup_name=str(r['evidence'].get('supplier',{}).get('value') or 'your company')
+            sup_id=str(r['evidence'].get('identity',{}).get('value') or 'missing GSTIN')
+            custom_msg=f.get('message','').strip()
+            msg=custom_msg or (
+                f"Hello {sup_name}, regarding invoice {inv_no}: the supplier identifier printed on the invoice "
+                f"({sup_name} / {sup_id}) does not match or could not be clearly verified against our company records. "
+                f"Please confirm your legal name and GSTIN or send a clear corrected invoice."
+            )
+            worker.follow(s,r,'dispatch',dict(to='Supplier',confirmed=True,message=msg),
+                          sid!=sources.CENTRAL and r.get('demo'),require)
+            r['requested']=now()
+            r['events'].append([r['requested'],f"{reviewer} sent supplier identifier verification email for {inv_no}"])
+        elif action=='add-vendor' and rid:
+            # State 4: inline operator onboarding appends an unknown approved vendor directly into Vendor Master
+            # and bumps the workspace version so 3-way matching immediately re-evaluates.
+            # Match corrections/verify-supplier auth guard (CENTRAL already enforces signed-in AP operator).
+            require(r['status']=='Needs review' and not r.get('child'),
+                    'Only open reviews can add a new vendor.')
+            require(sid!=sources.CENTRAL or not sources.source_name(),
+                    'Manage the connected procurement source instead.')
+            legal_name=f.get('legal_name','').strip()
+            gstin=re.sub(r'[^A-Z0-9]','',f.get('identity_reference','').upper())
+            require(0<len(legal_name)<=200 and 5<=len(gstin)<=32,
+                    'Provide a valid legal name and GSTIN / supplier ID.')
+            existing=s['data']['Vendors']
+            require(not any(re.sub(r'[^A-Z0-9]','',str(v.get('identity_reference') or '').upper())==gstin for v in existing),
+                    f'GSTIN {gstin} already exists in Vendor Master.')
+            # Generate the next unique V-NEW-### identifier without colliding with existing vendor IDs.
+            used_ids={str(v.get('vendor_id') or '') for v in existing}
+            seq=len(existing)+1
+            vid=f'V-NEW-{seq:03d}'
+            while vid in used_ids:
+                seq+=1
+                vid=f'V-NEW-{seq:03d}'
+            existing.append(dict(vendor_id=vid,legal_name=legal_name,identity_reference=gstin,status='approved'))
+            s['version']+=1
+            # Create a clean child revision marking supplier + identity verified so the invoice exits State 4 immediately.
+            new=uid()
+            revision=copy.deepcopy(r)
+            revision.update(id=new,parent=rid,status='Needs review',manual_only=True)
+            revision.pop('followup',None)
+            revision.pop('round_verified',None)
+            revision.pop('links',None)
+            revision.pop('case',None)
+            ev_sup=revision['evidence'].get('supplier',{})
+            ev_id=revision['evidence'].get('identity',{})
+            page=int(f['page']) if f.get('page','').isdigit() else (ev_id.get('page') or ev_sup.get('page') or 1)
+            revision['evidence']['supplier']=dict(ev_sup,value=legal_name,verified=True,page=page,quote='Added to Vendor Master')
+            revision['evidence']['identity']=dict(ev_id,value=gstin,verified=True,page=page,quote='Added to Vendor Master')
+            revision['events'].append([now(),f"{reviewer} added {legal_name} ({gstin}) to Vendor Master as {vid} and rechecked"])
+            r.update(status='Superseded',child=new)
+            s['runs'][new]=revision
+            rid=new
+            refresh(s)
+            if revision['status']=='Needs review': background.add_task(investigate,sid,rid,stamp(revision))
         elif action=='resume' and rid:
             require(r.get('requested') and not r.get('child') and r['status'] in ('Ready','Needs review'),'No pending clarification')
             r.pop('requested')
@@ -818,10 +879,15 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             r.update(status='Processing',attempt=r['attempt']+1,stages=pipeline.start(),started=now())
             r['events'].append([now(),'Retry requested'])
             background.add_task(dispatch_process,sid,rid,r['attempt'])
-        elif action=='corrections' and rid:
-            require(r['status'] in ['Ready','Needs review'] and reason,'Provide a correction reason')
-            field=f.get('field')
-            require(field in r['evidence'],'Select an extracted field')
+        elif action in ('corrections','verify-supplier') and rid:
+            if action=='verify-supplier':
+                page=review_ui.supplier_confirmation_page(r,s['data']['Vendors'])
+                require(page and f.get('confirmed')=='supplier-pdf',
+                        'Check the supplier name and GSTIN on the current PDF.')
+            else:
+                require(r['status'] in ['Ready','Needs review'] and reason,'Provide a correction reason')
+                field=f.get('field')
+                require(field in r['evidence'],'Select an extracted field')
             new=uid()
             revision=copy.deepcopy(r)
             revision.update(id=new,parent=rid,status='Needs review',manual_only=True)
@@ -829,16 +895,23 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             revision.pop('round_verified',None)
             revision.pop('links',None)
             revision.pop('case',None)
-            value=f.get('value','').strip()
-            page=int(f['page']) if f.get('page','').isdigit() else 0
-            require(0<page<=r['pages'] and 0<len(value)<=256 and f.get('confirmed'),'Check the source page and confirm the printed value')
-            # Preserve taxable-column metadata (amount_kind, line_taxes, tax_source) when a
-            # reviewer verifies a field so GST reconciliation still runs on taxable lines.
-            prior_field=r['evidence'][field]
-            updated={k:prior_field[k] for k in ('amount_kind','line_taxes','tax_source') if k in prior_field}
-            updated.update(value=value,verified=True,page=page,quote='Reviewer transcription',box=None)
-            revision['evidence'][field]=updated
-            revision['events'].append([now(),f"{reviewer} corrected {field} from {r['evidence'][field]['value']} to {value} on page {page} · {reason}"])
+            if action=='verify-supplier':
+                # Confirm the original evidence atomically for BOTH supplier and identity in 1 click
+                # so the human never hits a 2-click loop after verifying the PDF.
+                for field in ('supplier','identity'):
+                    revision['evidence'][field]['verified']=True
+                sup_val=revision['evidence'].get('supplier',{}).get('value','')
+                id_val=revision['evidence'].get('identity',{}).get('value','')
+                revision['events'].append([now(),f"{reviewer} confirmed supplier {sup_val} ({id_val}) against PDF page {page}"])
+            else:
+                value=f.get('value','').strip()
+                page=int(f['page']) if f.get('page','').isdigit() else 0
+                require(0<page<=r['pages'] and 0<len(value)<=256 and f.get('confirmed'),'Check the source page and confirm the printed value')
+                prior_field=r['evidence'][field]
+                updated={k:prior_field[k] for k in ('amount_kind','line_taxes','tax_source') if k in prior_field}
+                updated.update(value=value,verified=True,page=page,quote='Reviewer transcription',box=None)
+                revision['evidence'][field]=updated
+                revision['events'].append([now(),f"{reviewer} corrected {field} from {r['evidence'][field]['value']} to {value} on page {page} · {reason}"])
             r.update(status='Superseded',child=new)
             s['runs'][new]=revision
             rid=new
