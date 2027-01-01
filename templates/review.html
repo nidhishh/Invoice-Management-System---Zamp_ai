@@ -60,6 +60,7 @@
 {% set failed=findings|map(attribute='name')|list %}
 {% set source_missing='Procurement sync' in failed %}
 {% set supplier_missing='Supplier' in failed and not r.internal_assignment and r.vendor_status!='suspended' %}
+{% set supplier_page=review_ui.supplier_confirmation_page(r,s.data.Vendors) if supplier_missing and actor=='AP executive' else none %}
 {% if supplier_missing %}{% set vm=review_ui.vendor_matches(r, s.data.Vendors) %}{% endif %}
 <div class="invoice-totals">
 {% for label,value,state in review_ui.amount_summary(r) %}
@@ -259,7 +260,19 @@
 {% elif link %}<button class="primary" data-open="confirm-link">Review match with {{link.po}}</button>
 <dialog id="confirm-link"><form method="post" class="stack" action="/claims/{{r.id}}/accept-link">{{hidden(r)}}<h2>Confirm {{link.po}} and {{link.receipt}}</h2><p>This checks the invoice again without approving it.</p><label>Why is this the right order?<input required name="reason"></label><div class="actions"><button class="secondary" type="button" data-close>Cancel</button><button class="primary">Confirm {{link.po}} / {{link.receipt}} and recheck</button></div></form></dialog>
 {% elif task.target!='AP' or task.excess %}<button class="primary" onclick="document.getElementById('more').open=true;document.getElementById('clarification').open=true;document.getElementById('vendor-draft').focus()">{{'Review correction request' if task.excess else 'Ask ' ~ task.target|lower ~ ' to confirm'}}</button>
-{% elif not r.duplicate_matches %}{% if supplier_missing %}<button type="button" class="primary" data-supplier-panel aria-expanded="false" aria-controls="supplier-verify-panel">Verify supplier</button>{% else %}<button class="primary" data-verify-fields>Verify readings</button>{% endif %}{% endif %}
+{% elif not r.duplicate_matches %}{% if supplier_page %}
+{% set pending=vm.exact_unverified_field %}
+{% set label='GSTIN' if pending=='identity' else 'supplier name' %}
+<form method="post" action="/claims/{{r.id}}/corrections">{{hidden(r)}}
+<input type="hidden" name="field" value="{{pending}}">
+<input type="hidden" name="value" value="{{e[pending].value}}">
+<input type="hidden" name="page" value="{{supplier_page}}">
+<input type="hidden" name="reason" value="Confirmed printed {{label}} against PDF page {{supplier_page}}">
+<p data-locate="{{pending}}">PDF page {{supplier_page}} · <strong>{{e[pending].value}}</strong></p>
+<button class="primary" type="submit" name="confirmed" value="on">I verified the {{label}} on the PDF</button>
+<button class="secondary" type="button" data-supplier-panel aria-expanded="false" aria-controls="supplier-verify-panel">Edit details</button>
+</form>
+{% elif supplier_missing %}<button type="button" class="primary" data-supplier-panel aria-expanded="false" aria-controls="supplier-verify-panel">Verify supplier</button>{% else %}<button class="primary" data-verify-fields>Verify readings</button>{% endif %}{% endif %}
 {% endif %}
 <button class="quiet-reject" data-open="reject">Reject</button></div>
 {% endif %}
