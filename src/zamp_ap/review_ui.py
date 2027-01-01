@@ -73,6 +73,27 @@ def _edit_distance(a: str, b: str) -> int:
     return prev[-1]
 
 
+def supplier_confirmation_page(run, vendors):
+    """Offer a single attestation only for a unique, unchanged pair on one page."""
+    from zamp_ap.rules import same_supplier_name
+
+    evidence = run.get('evidence', {})
+    name, identity = (evidence.get(k, {}) for k in ('supplier', 'identity'))
+    page = identity.get('page')
+    if (run.get('status') != 'Needs review' or run.get('requested')
+            or run.get('internal_assignment') or run.get('duplicate_matches')
+            or (run.get('followup') or {}).get('state') == 'dispatched'
+            or (name.get('verified') and identity.get('verified'))
+            or not isinstance(page, int) or not 1 <= page <= run.get('pages', 0)
+            or name.get('page') != page or not identity.get('value') or not name.get('value')):
+        return None
+    matches = [v for v in vendors if v['identity_reference'] == identity['value']]
+    if (len(matches) == 1 and matches[0]['status'].lower() == 'approved'
+            and same_supplier_name(matches[0]['legal_name'], name['value'])):
+        return page
+    return None
+
+
 def vendor_matches(run, vendors):
     """Rank loaded workspace vendors against the invoice's printed supplier name & GSTIN for Verify Supplier UI."""
     from zamp_ap.rules import normalise_name
