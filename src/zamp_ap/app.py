@@ -265,7 +265,8 @@ def view(request:Request,rid:str=''):
         impact=worker.impact(runs,work),task=work[rid] if r else {},can_approve=r and routes[rid]==actor,routes=routes,owned=owned,actor=actor,next_run=next_run,changed=request.query_params.get('changed'),s=s,r=r,runs=runs,
         readiness=release_checks.evidence(s,sources.source_name(),bool(os.getenv('DATABASE_URL')),
             reader.find_tesseract(),gemini_enabled()) if page=='imports' and sid==sources.CENTRAL else {},
-        queue_version=queue_version(s),central=sid==sources.CENTRAL,login=central_enabled(),mail_ready=mailbox_sync.configured(),
+        queue_version=queue_version(s),central=sid==sources.CENTRAL,login=central_enabled(),
+        mail_ready=mailbox_sync.configured(),mail_missing=mailbox_sync.missing_config(),mail_callback=mailbox_sync.callback_url(),
         records=r.get('records',{}) if r else {},
         linked=sources.source_name() if sid==sources.CENTRAL else None,free=advances.remaining(s),
         draft=intake.draft(r) if r and r.get('evidence') else '',csrf=request.session['csrf'],po=po,rec=rec,ai=badge,page=page,spend=sum(money(a['gross']) for a in s['posted']),
@@ -599,6 +600,36 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
     if action=='logout':
         request.session.clear()
         return RedirectResponse('/',303)
+    if action=='central-reset':
+        # Operator-only clean reset of Central Workspace invoices/postings/sheets so demos can be
+        # cleared anytime while preserving the encrypted Gmail OAuth token and history cursor.
+        if sid!=sources.CENTRAL: raise HTTPException(403,'Operator sign-in required')
+        with workspace(sources.CENTRAL) as (state,q):
+            gmail=copy.deepcopy(state.get('gmail'))
+            if gmail:
+                gmail.pop('backfill',None)
+                gmail.pop('backfill_completed',None)
+            old_version=int(state.get('version',1))
+            reviewer=state.get('reviewer','AP executive')
+            # Delete stored PDF binaries for old runs in Central Workspace within the same transaction.
+            q('DELETE FROM documents WHERE space=?',sources.CENTRAL)
+            state.clear()
+            state.update(
+                data=seeded(),
+                dataset='Synthetic procurement',
+                version=old_version+1,
+                posted=[],
+                applied=[],
+                runs={},
+                requests={},
+                reviewer=reviewer,
+            )
+            if gmail:
+                state['gmail']=gmail
+        if sources.source_name():
+            sources.sync()
+        dest=f.get('next','').strip()
+        return RedirectResponse(dest if dest in ('/','/imports') else '/imports',303)
     if action in ('connect','sync','backfill'):
         if sid!=sources.CENTRAL: raise HTTPException(403,'Operator sign-in required')
         if action=='connect': return mailbox_sync.authorize(request)
@@ -611,7 +642,9 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
         else:
             sources.sync()
         mailbox_sync.wake.set()
-        return RedirectResponse('/imports',303)
+        # Allow Dashboard "Sync Gmail" to return straight to '/' while blocking arbitrary external redirects.
+        dest=f.get('next','').strip()
+        return RedirectResponse(dest if dest in ('/','/imports') else '/imports',303)
     if sid==sources.CENTRAL and action=='approve':
         if sources.source_name(): sources.sync()
         else:

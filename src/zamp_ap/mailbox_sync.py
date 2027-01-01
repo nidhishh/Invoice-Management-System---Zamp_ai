@@ -15,10 +15,17 @@ TOKEN='https://oauth2.googleapis.com/token'
 SCOPE='https://www.googleapis.com/auth/gmail.readonly'
 wake=threading.Event()
 
+# Required server environment keys for read-only Gmail OAuth polling (Pub/Sub is optional).
+REQUIRED_ENV=('GMAIL_CLIENT_ID','GMAIL_CLIENT_SECRET','GMAIL_ADDRESS',
+    'PUBLIC_URL','GMAIL_TOKEN_KEY','AP_ACCESS_TOKEN')
+
+def missing_config():
+    # Expose only unset env var names (never secret values) for operator diagnostics in Data Import.
+    return [k for k in REQUIRED_ENV if not os.getenv(k)]
+
 def configured():
     # OAuth polling works on both localhost and hosted deployments without Pub/Sub push webhooks.
-    return all(os.getenv(k) for k in ('GMAIL_CLIENT_ID','GMAIL_CLIENT_SECRET','GMAIL_ADDRESS',
-        'PUBLIC_URL','GMAIL_TOKEN_KEY','AP_ACCESS_TOKEN'))
+    return not missing_config()
 
 def push_configured():
     # Google Cloud Pub/Sub push notifications are optional and require a public HTTPS endpoint.
@@ -26,6 +33,11 @@ def push_configured():
 
 def absolute(path):
     return os.environ['PUBLIC_URL'].rstrip('/')+path
+
+def callback_url():
+    # Return the exact OAuth Authorized redirect URI when PUBLIC_URL is configured (safe to display).
+    base=(os.getenv('PUBLIC_URL') or '').strip().rstrip('/')
+    return (base+'/google/callback') if base else ''
 
 def authorize(req):
     if not configured(): raise HTTPException(409,'Gmail configuration is incomplete')
