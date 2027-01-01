@@ -3,7 +3,8 @@
 {% set labels={'Ready':'Ready for Approval','Needs review':'Needs Review','Duplicate blocked':'Duplicate Blocked'} %}
 {% macro badge(status) -%}<span class="badge {{status.split()[0]|lower}}" title="{{'Ready for approval' if status=='Ready' else status}}">{{labels.get(status,status)}}</span>{%- endmacro %}
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{'Invoice review' if r else 'Accounts payable'}} · Zamp</title>
+{# Rebranded visible product title from Zamp to PayProof while keeping internal zamp_ap package unchanged. #}
+<title>{{'Invoice review' if r else 'Accounts payable'}} · PayProof</title>
 <link rel="preload" href="/static/Inter-Latin-Variable.woff2" as="font" type="font/woff2" crossorigin>
 {# Load archival editorial & tabular-mono fonts with graceful instant fallback to self-hosted Inter/Georgia/Consolas offline. #}
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,7 +15,8 @@
 <body data-page="{{page}}" class="{{'rail-collapsed' if page=='review' else ''}}">
 <aside>
 <div class="brand-bar">
-<a class="brand" href="/" aria-label="Zamp home"><svg width="26" height="26" viewBox="0 0 32 32"><path d="M5 4H29L24 11H0ZM12 13H24L10 28H3ZM16 21H32L27 28H10Z"/></svg><span>zamp</span></a>
+{# PayProof geometric shield + P + proof checkmark monogram (uses fill-rule="evenodd" to inherit var(--obs-brass)). #}
+<a class="brand" href="/" aria-label="PayProof home"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><path fill-rule="evenodd" d="M16 2L28 6.2V15.4C28 22.8 22.9 28.4 16 30.5C9.1 28.4 4 22.8 4 15.4V6.2L16 2ZM16 4.4L6.3 7.8V15.4C6.3 21.4 10.4 26.1 16 28C21.6 26.1 25.7 21.4 25.7 15.4V7.8L16 4.4Z"/><path fill-rule="evenodd" d="M9.5 8.5H15.8C18.1 8.5 19.6 10 19.6 12.4C19.6 14.8 18.1 16.3 15.8 16.3H12.2V22H9.5V8.5ZM12.2 10.9V13.9H15.5C16.4 13.9 17 13.3 17 12.4C17 11.5 16.4 10.9 15.5 10.9H12.2Z"/><path d="M13.8 19.8L15.4 18.2L17.4 20.1L21.8 15.6L23.4 17.2L17.4 23.3L13.8 19.8Z"/></svg><span>PayProof</span></a>
 <button type="button" id="rail-toggle" aria-label="Toggle navigation rail" aria-pressed="{{'true' if page=='review' else 'false'}}" title="Toggle navigation rail">{{icon('panel-left',16)}}</button>
 </div>
 <div class="side-label">Accounts payable</div>

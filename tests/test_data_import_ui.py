@@ -134,3 +134,12 @@ class DataImportUITests(unittest.TestCase):
         self.assertIn('tabindex="0"', tpl)
         self.assertIn('aria-live="polite"', tpl)
         self.assertIn('aria-live="assertive"', tpl)
+
+    def test_payproof_brand_shell(self):
+        # Verify the shared app shell renders the PayProof brand mark and page title with no stale Zamp title.
+        res = self.flow.c.get('/')
+        self.assertEqual(res.status_code, 200)
+        self.assertIn('<title>Accounts payable · PayProof</title>', res.text)
+        self.assertIn('aria-label="PayProof home"', res.text)
+        self.assertIn('<span>PayProof</span>', res.text)
+        self.assertNotIn('· Zamp</title>', res.text)
