@@ -299,6 +299,22 @@ def vendor_matches(run, vendors, po_lines=None, receipts=None):
         page=ev.get('identity', {}).get('page') or ev.get('supplier', {}).get('page') or 1,
     )
 
+    # Explain exactly which identifier(s) triggered a State 3 suspended match, flagging unverified scans
+    # so reviewers can spot noisy OCR misreads and escalate instead of rejecting blindly.
+    suspended_match_signals = []
+    if state == 'suspended' and top:
+        if top['is_exact_id']:
+            suspended_match_signals.append('Exact GSTIN (verified)' if identity_verified else 'Exact GSTIN (unverified scan)')
+        if top['name_exact']:
+            suspended_match_signals.append('Legal Name (verified)' if supplier_verified else 'Legal Name (unverified scan)')
+        if top['pan_match']:
+            suspended_match_signals.append('Embedded PAN')
+        if top['state_match']:
+            suspended_match_signals.append('State Code')
+        if not suspended_match_signals:
+            suspended_match_signals.append('Vendor register status')
+    suspended_scan_unverified = bool(state == 'suspended' and not (identity_verified and supplier_verified))
+
     return dict(
         state=state,
         has_exact_unverified=has_exact_unverified,
@@ -312,6 +328,8 @@ def vendor_matches(run, vendors, po_lines=None, receipts=None):
         mismatch_count=len(mismatch_reasons),
         auto_reject=auto_reject,
         printed=printed,
+        suspended_match_signals=suspended_match_signals,
+        suspended_scan_unverified=suspended_scan_unverified,
     )
 
 

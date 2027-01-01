@@ -780,6 +780,27 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
                           sid!=sources.CENTRAL and r.get('demo'),require)
             r['requested']=now()
             r['events'].append([r['requested'],f"{reviewer} sent supplier identifier verification email for {inv_no}"])
+        elif action=='escalate-suspended' and rid:
+            # State 3: allow escalating a possible suspended-vendor match to Procurement when a noisy/unverified
+            # scan may have misread an approved supplier, instead of forcing a blind rejection.
+            require(r['status']=='Needs review' and not r.get('child') and not r.get('requested'),
+                    'Only open reviews can be escalated.')
+            vm=review_ui.vendor_matches(r,s['data']['Vendors'],s['data']['PO_Lines'],s['data']['Receipts'])
+            inv_no=str(r['evidence'].get('invoice',{}).get('value') or r['name'])
+            sup_name=str(r['evidence'].get('supplier',{}).get('value') or 'unknown supplier')
+            sup_id=str(r['evidence'].get('identity',{}).get('value') or 'missing GSTIN')
+            matched=vm['top_vendor'] or {}
+            signals=', '.join(vm['suspended_match_signals']) or 'vendor register status'
+            scan_note='The scan reading is unverified and could be an OCR misread.' if vm['suspended_scan_unverified'] else 'The supplier reading is verified.'
+            msg=(
+                f"Invoice {inv_no} matched suspended vendor {matched.get('legal_name',sup_name)} "
+                f"({matched.get('identity_reference',sup_id)}) on: {signals}. "
+                f"Printed on invoice: {sup_name} / {sup_id}. {scan_note} "
+                f"Please confirm whether this vendor is suspended or if the noisy scan misread an approved supplier before we reject."
+            )
+            worker.follow(s,r,'dispatch',dict(to='Procurement',confirmed=True,message=msg),
+                          sid!=sources.CENTRAL and r.get('demo'),require)
+            r['events'].append([now(),f"{reviewer} escalated possible suspended-vendor match for {inv_no} to Procurement"])
         elif action=='add-vendor' and rid:
             # State 4: inline operator onboarding appends an unknown approved vendor directly into Vendor Master
             # and bumps the workspace version so 3-way matching immediately re-evaluates.

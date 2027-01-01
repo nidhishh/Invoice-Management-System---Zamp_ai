@@ -207,11 +207,27 @@ class ReviewDisplay(unittest.TestCase):
             self.assertEqual(run['matched_vendor_status'], 'suspended')
             vm = vendor_matches(run, state['data']['Vendors'])
             self.assertEqual(vm['state'], 'suspended')
-        html = flow.client.get(page.url).text
+            self.assertTrue(vm['suspended_scan_unverified'])
+            self.assertIn('Exact GSTIN (unverified scan)', vm['suspended_match_signals'])
+            self.assertIn('Legal Name (unverified scan)', vm['suspended_match_signals'])
+        page = flow.client.get(page.url)
+        html = page.text
         self.assertIn('Suspended Vendor &mdash; KYC Hold', html)
+        self.assertIn('Matched on', html)
+        self.assertIn('Highlight on PDF', html)
+        self.assertIn('Printed on Invoice', html)
         self.assertIn('Reject (Suspended Vendor)', html)
+        self.assertIn('Escalate to Procurement', html)
         self.assertNotIn('Fix OCR Glitch', html)
         self.assertNotIn('Accept &amp; Verify Supplier', html)
+        # Escalating sends the match evidence to Procurement instead of forcing a blind rejection.
+        esc = flow.client.post(f'/claims/{rid}/escalate-suspended', data=flow.flow.form(page))
+        self.assertEqual(esc.status_code, 200)
+        with app.workspace(flow.sid) as (state, _):
+            follow = state['runs'][rid]['followup']
+            self.assertEqual(follow['to'], 'Procurement')
+            self.assertEqual(follow['state'], 'dispatched')
+            self.assertIn('unverified scan', follow['message'])
 
     def test_state4_add_to_vendor_master_and_duplicate_guard(self):
         from tests.test_integrations import Integration

@@ -1719,6 +1719,27 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
 }
 .sv-stop-summary b { display: block; font-size: 14px; color: var(--ink); margin-top: 2px; }
 .sv-stop-summary span.mono { font-size: 12px; color: var(--ink-2); }
+/* Evidence bar showing which identifier(s) triggered a State 3 suspended-vendor match. */
+.sv-match-basis {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  border-radius: 5px;
+  background: var(--vel-pin);
+  border: 1px solid var(--vel-line);
+  font-size: 12px;
+  color: var(--ink);
+}
+.sv-match-basis small {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--vermilion);
+  font-weight: 650;
+}
 .sv-status-pill {
   display: inline-flex;
   align-items: center;

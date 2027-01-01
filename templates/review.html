@@ -136,7 +136,7 @@
 <strong>{% if vm.state=='suspended' %}State 3 &middot; KYC Stop (Suspended Vendor){% elif vm.state=='exact_unverified' %}State 1 &middot; Check Highlighted Identifier{% elif vm.state=='mismatch' and vm.auto_reject %}State 2 &middot; Auto-Reject (&gt;2 Mismatches){% elif vm.state=='mismatch' %}State 2 &middot; Identifier Mismatch{% else %}State 4 &middot; Unknown Vendor{% endif %}</strong>
 <span class="sv-dataset-chip">{{s.dataset}} &middot; {{vm.total_vendors}} vendor{{'' if vm.total_vendors==1 else 's'}}</span>
 </div>
-{% if vm.state in ('exact_unverified','mismatch') %}<button type="button" class="sv-locate-btn" data-locate="{{sv_field}}" title="Highlight printed identifier on PDF">{{icon('scan-line',13)}} Highlight on PDF</button>{% endif %}
+{% if vm.state in ('exact_unverified','mismatch','suspended') %}<button type="button" class="sv-locate-btn" data-locate="{{sv_field}}" title="Highlight printed identifier on PDF">{{icon('scan-line',13)}} Highlight on PDF</button>{% endif %}
 </div>
 <div class="sv-verdict-body">
 {% if vm.state=='suspended' %}
@@ -148,9 +148,32 @@
 </div>
 <span class="sv-status-pill is-bad">Suspended</span>
 </div>
+{# Show exactly which identifier(s) triggered the suspended match and warn if the scan is unverified. #}
+<div class="sv-match-basis">
+<small>Matched on</small>
+<span>{{vm.suspended_match_signals|join(' · ')}}</span>
+</div>
+{% if vm.suspended_scan_unverified %}
+<p class="sv-note">Noisy/unverified scan &mdash; inspect the highlighted PDF or escalate to Procurement if this may be a misread before rejecting.</p>
+{% endif %}
+{% if vm.identifiers %}
+<div class="sv-id-grid" aria-label="Printed versus suspended vendor register comparison">
+<div class="sv-id-head"><span>Identifier</span><span>Printed on Invoice</span><span>Vendor Register</span></div>
+{% for idr in vm.identifiers %}
+<div class="sv-id-row">
+<span class="sv-id-label">{{idr.label}}</span>
+<span class="mono sv-id-val">{{idr.printed}}</span>
+<span class="mono sv-id-val"><span class="sv-id-dot is-{{idr.status}}" aria-hidden="true"></span>{{idr.register}}</span>
+</div>
+{% endfor %}
+</div>
+{% endif %}
 <p class="sv-note">Editing and supplier verification are disabled for suspended vendors to enforce KYC compliance.</p>
 <div class="sv-action-row">
 <button type="button" class="sv-btn-danger" data-open="reject" data-reject-reason="Vendor is suspended in Vendor Register (KYC hold)">Reject (Suspended Vendor)</button>
+<form method="post" action="/claims/{{r.id}}/escalate-suspended">{{hidden(r)}}
+<button class="secondary" type="submit">Escalate to Procurement</button>
+</form>
 </div>
 {% elif vm.state=='exact_unverified' %}
 <div class="sv-id-grid" aria-label="Printed versus company records comparison">
