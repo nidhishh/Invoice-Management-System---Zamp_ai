@@ -431,3 +431,29 @@ class UnifiedVerificationTests(unittest.TestCase):
             issues = review_ui.diagnostic_issues(r)
             self.assertEqual(r['status'], 'Ready', f"Unexpected checks: {[c for c in r['checks'] if not c['ok']]}")
             self.assertFalse(any('math mismatch' in m.lower() for m in issues), f"Unexpected issues: {issues}")
+
+    def test_procurement_blocker_keeps_action_bar_when_scan_has_unverified_fields(self):
+        # Regression: when a Procurement PO confirmation overrides the blurry-scan stop in .review-proof,
+        # the bottom audit-lock-bar MUST still render Ask procurement to confirm + Reject.
+        from zamp_ap import agent
+        _, rid = self._upload_clean(ref='INV-PROC-401', qty=10)
+        with workspace(self.sid) as (s, _):
+            r = s['runs'][rid]
+            r['verification_mode'] = 'math_erp'
+            for k in ('date', 'net', 'gross', '1.qty', '1.rate'):
+                r['evidence'][k]['verified'] = False
+            app.refresh(s)
+            ctx_token, _ = agent.context(s, r)
+            r['case'] = dict(
+                context=ctx_token,
+                mode='local',
+                state='needs_input',
+                target='Procurement',
+                reason='2 matches cover 20 units on line 1. Please confirm the order and receipt for this delivery.',
+                steps=[dict(tool='search_pos', input=dict(line=1), found='2 matches')],
+            )
+        html = self.flow.c.get(f'/runs/{rid}').text
+        self.assertIn('Confirm the purchase order', html)
+        self.assertIn('audit-lock-bar', html)
+        self.assertIn('Ask procurement to confirm', html)
+        self.assertIn('>Reject</button>', html)

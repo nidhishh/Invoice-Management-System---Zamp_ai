@@ -103,6 +103,10 @@ All {{resolved.requested}} billed units are covered. Your approval is still requ
 {% set is_unreadable_scan=vplan and vplan.bucket=='unreadable_scan' and not has_dup_stop and not is_ocr_timeout %}
 {# Keep Suspended KYC above unreadable scans, but hide #supplier-check on blurry 4+ field scans so AP sees only Accept / Mail / Reject. #}
 {% set show_sv_card=active and not task.waiting and not r.requested and not has_dup_stop and not is_ocr_timeout and check_supplier and vm is defined and not source_missing and (is_suspended_verdict or (supplier_missing and not is_unreadable_scan)) %}
+{# Single source of truth so a business blocker in .review-proof never hides the bottom action bar. #}
+{% set has_business_blocker=(task.excess or task.gap or short_receipts or link or (case.steps and case.steps|selectattr('tool','equalto','search_pos')|list and task.target=='Procurement') or (r.round_review and not r.round_verified)) %}
+{% set show_timeout_stop=is_ocr_timeout and not has_business_blocker %}
+{% set show_blurry_stop=is_unreadable_scan and not show_sv_card and not has_business_blocker %}
 {% set show_uv_card=vplan and vplan.bucket=='inline_fields' and vplan.fields and actor=='AP executive' and not has_dup_stop and not show_sv_card and not source_missing and not task.excess and not task.gap and not link and not (r.round_review and not r.round_verified) and not r.vendor_status=='suspended' and not r.matched_vendor_status=='suspended' and task.target=='AP' %}
 <div class="invoice-totals">
 {% for label,value,state in review_ui.amount_summary(r) %}
@@ -245,14 +249,14 @@ Approval records the invoice for export. It does not send payment.</p>
 <p>{{e.supplier.value or 'This supplier'}} ({{e.identity.value or 'missing ID'}}) was not found among your {{vm.total_vendors}} loaded vendor{{'' if vm.total_vendors==1 else 's'}}. Request onboarding or reject.</p>
 {% endif %}
 {% elif r.round_review and not r.round_verified %}<h3>Verify the round-off</h3><p>{{r.round_review.claim}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Limit &plusmn;&#8377;1</p>
-{% elif is_ocr_timeout %}
+{% elif show_timeout_stop %}
 <h3>{{vplan.headline}}</h3>
 <p>{{vplan.subtitle}}</p>
 <div class="scan-stop-actions">
 <form method="post" action="/claims/{{r.id}}/retry">{{hidden(r)}}<button class="primary" type="submit">Retry reading</button></form>
 <button type="button" class="quiet-reject" data-open="reject">Reject</button>
 </div>
-{% elif is_unreadable_scan and not show_sv_card %}
+{% elif show_blurry_stop %}
 <h3>{{vplan.headline}}</h3>
 <p>{{vplan.subtitle}}</p>
 {# Blurry scan: strictly 3 actions (Accept / Mail / Reject) and no checkbox wall. #}
@@ -539,7 +543,8 @@ Approval records the invoice for export. It does not send payment.</p>
 <div class="match-empty"><b>Three-way match pending</b><span>No linked purchase order or goods receipt</span></div>
 {% endif %}{% endif %}
 {% if r.duplicate_matches %}{% include 'duplicate.html' %}{% endif %}
-{% if active and not task.waiting and not r.requested and not show_sv_card and not show_uv_card and not is_ocr_timeout and not is_unreadable_scan and ((r.id in owned and (r.status!='Ready' or can_approve)) or (r.status=='Duplicate blocked' and actor=='AP executive')) %}
+{# Key off show_timeout_stop / show_blurry_stop so business blockers always keep the bottom action bar visible. #}
+{% if active and not task.waiting and not r.requested and not show_sv_card and not show_uv_card and not show_timeout_stop and not show_blurry_stop and ((r.id in owned and (r.status!='Ready' or can_approve)) or (r.status=='Duplicate blocked' and actor=='AP executive')) %}
 <details class="tolerance-info"><summary>Matching tolerances</summary>
 <p><b>Net price</b> &middot; Up to 2% per line, capped at &#8377;2,000 before GST.</p>
 <p><b>Quantity</b> &middot; Billed units must be covered by available order and receipt quantities.</p>
