@@ -101,7 +101,8 @@ All {{resolved.requested}} billed units are covered. Your approval is still requ
 {% set vplan=review_ui.verification_plan(r,s.data.Vendors,s.data.PO_Lines) if active and not task.waiting and not r.requested and r.status=='Needs review' else none %}
 {% set is_ocr_timeout=vplan and vplan.bucket=='ocr_timeout' and not has_dup_stop %}
 {% set is_unreadable_scan=vplan and vplan.bucket=='unreadable_scan' and not has_dup_stop and not is_ocr_timeout %}
-{% set show_sv_card=active and not task.waiting and not r.requested and not has_dup_stop and not is_ocr_timeout and check_supplier and vm is defined and not source_missing and (supplier_missing or is_suspended_verdict) %}
+{# Keep Suspended KYC above unreadable scans, but hide #supplier-check on blurry 4+ field scans so AP sees only Accept / Mail / Reject. #}
+{% set show_sv_card=active and not task.waiting and not r.requested and not has_dup_stop and not is_ocr_timeout and check_supplier and vm is defined and not source_missing and (is_suspended_verdict or (supplier_missing and not is_unreadable_scan)) %}
 {% set show_uv_card=vplan and vplan.bucket=='inline_fields' and vplan.fields and actor=='AP executive' and not has_dup_stop and not show_sv_card and not source_missing and not task.excess and not task.gap and not link and not (r.round_review and not r.round_verified) and not r.vendor_status=='suspended' and not r.matched_vendor_status=='suspended' and task.target=='AP' %}
 <div class="invoice-totals">
 {% for label,value,state in review_ui.amount_summary(r) %}
@@ -209,7 +210,8 @@ Approval records the invoice for export. It does not send payment.</p>
 <p>{% for c in short_receipts %}{{c.name}}: {{c.detail}}{% if not loop.last %} &middot; {% endif %}{% endfor %}. Confirm the physical count with Receiving before paying.</p>
 {% elif link %}<h3>The invoice has no PO number</h3><p>Only {{link.po}} covers all {{link.qty}} units on this invoice. Receipt {{link.receipt}} shows {{link.available}} units received but not yet billed.</p>
 {% elif case.steps and case.steps|selectattr('tool','equalto','search_pos')|list and task.target=='Procurement' %}<h3>Confirm the purchase order</h3><p>{{case.reason}}</p>
-{% elif r.status=='Needs review' and supplier_missing %}
+{# Let OCR timeout and unreadable scan stops take precedence over generic supplier-reading text. #}
+{% elif r.status=='Needs review' and supplier_missing and not is_ocr_timeout and not is_unreadable_scan %}
 {% if vm.state=='exact_unverified' %}
 <h3>Confirm supplier identifier on PDF</h3>
 <p>{% if vm.top_vendor and vm.top_vendor.name_exact %}{{e.supplier.value}} ({{e.identity.value}}){% else %}GSTIN {{e.identity.value}}{% endif %} matches your approved vendor register. Check the highlighted value on the PDF, then accept or email the supplier.</p>
@@ -243,15 +245,22 @@ Approval records the invoice for export. It does not send payment.</p>
 {% elif is_unreadable_scan and not show_sv_card %}
 <h3>{{vplan.headline}}</h3>
 <p>{{vplan.subtitle}}</p>
+{# Blurry scan: strictly 3 actions (Accept / Mail / Reject) and no checkbox wall. #}
 <div class="scan-stop-actions">
-<button type="button" class="primary" data-sv-toggle="scan-email-drawer" aria-expanded="false" aria-controls="scan-email-drawer">Email supplier for clear PDF</button>
-<button type="button" class="quiet-reject" data-open="reject" data-reject-reason="Scan unreadable — requested clear PDF from supplier">Reject</button>
+{% if actor=='AP executive' and vplan.fields|rejectattr('missing')|list %}
+<form method="post" action="/claims/{{r.id}}/verify-fields">{{hidden(r)}}
+<input type="hidden" name="confirm_all_readings" value="1">
+<button class="sv-btn-forest" type="submit">Accept</button>
+</form>
+{% endif %}
+<button type="button" class="secondary" data-sv-toggle="scan-email-drawer" aria-expanded="false" aria-controls="scan-email-drawer">Mail</button>
+<button type="button" class="quiet-reject" data-open="reject" data-reject-reason="Blurry scan — unreadable invoice">Reject</button>
 </div>
 <div class="sv-drawer" id="scan-email-drawer" hidden>
 <form class="sv-correct-form" method="post" action="/claims/{{r.id}}/verify-supplier-email">{{hidden(r)}}
 <textarea id="scan-email-msg" name="message" rows="3" required>Hello {{e.supplier.value or 'there'}}, we could not verify the printed text on invoice {{title}}. Please send a clear PDF copy so we can complete review.</textarea>
 <div class="sv-action-row">
-<button class="primary" type="submit">Send / Save Draft</button>
+<button class="primary" type="submit">Send / Save draft</button>
 <button class="secondary" type="button" data-copy-target="#scan-email-msg">Copy draft</button>
 </div>
 </form>
@@ -350,7 +359,8 @@ Approval records the invoice for export. It does not send payment.</p>
 {# Case 1: Exact unverified match or 1-char OCR mismatch against a registered vendor. #}
 {% if vm.state=='exact_unverified' %}
 <p class="sup-line"><b>{{vm.top_vendor.legal_name if vm.top_vendor else e.supplier.value}}</b> &middot; <span class="mono">{{vm.top_vendor.identity_reference if vm.top_vendor else e.identity.value}}</span> matches your register.</p>
-{% if supplier_page and actor=='AP executive' and vplan and vplan.non_supplier_fields %}
+{# Defense-in-depth cap: never render a 4+ row checkbox wall inside #supplier-check. #}
+{% if supplier_page and actor=='AP executive' and vplan and vplan.bucket=='inline_fields' and vplan.non_supplier_fields and vplan.non_supplier_fields|length <= 3 %}
 <form class="sup-combo" method="post" action="/claims/{{r.id}}/verify-fields">{{hidden(r)}}
 <input type="hidden" name="confirm_supplier_pair" value="1">
 <table class="uv-table sv-combo-table">

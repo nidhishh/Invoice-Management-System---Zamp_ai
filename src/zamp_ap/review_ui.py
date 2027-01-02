@@ -53,6 +53,9 @@ def field_label(key):
     """Turn raw extraction keys like '1.basis' or 'identity' into clear reviewer labels."""
     line, sep, field = str(key).rpartition('.')
     if sep and line.isdigit():
+        # Line-level 'gross' is the line amount, not the header Invoice Grand Total.
+        if field == 'gross':
+            return f'Line {line} \u00b7 Line Amount'
         name = _FIELD_LABELS.get(field, field.replace('_', ' ').title())
         return f'Line {line} \u00b7 {name}'
     return _FIELD_LABELS.get(key, str(key).replace('_', ' ').title())
@@ -666,7 +669,8 @@ def verification_plan(run, vendors, po_lines=None):
         subtitle = 'Retry reading to verify the printed text.'
     elif bucket == 'unreadable_scan':
         headline = f'Scan unreadable · {len(fields)} fields unconfirmed'
-        subtitle = 'Request a clear PDF from the supplier or reject.'
+        # Concise 3-action copy for blurry scans (Accept / Mail / Reject).
+        subtitle = 'Blurry scan — accept readings, mail supplier, or reject.'
     elif root_count == 1:
         headline = 'One verification required'
         subtitle = 'Confirm or fix below to re-run automated checks.'

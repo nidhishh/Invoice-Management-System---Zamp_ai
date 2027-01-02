@@ -988,6 +988,8 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
                     'Suspended vendor invoices cannot be verified here.')
             keys=[k for k in f.getlist('verify_keys') if k in r['evidence']]
             confirm_pair=f.get('confirm_supplier_pair')=='1'
+            # Single-click Accept on blurry/unreadable scans: confirm all extracted non-empty readings in one revision.
+            confirm_all=f.get('confirm_all_readings')=='1'
             new=uid()
             revision=copy.deepcopy(r)
             revision.update(id=new,parent=rid,status='Needs review',manual_only=True)
@@ -997,41 +999,56 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             revision.pop('case',None)
             confirmed_keys=[]
             corrected_keys=[]
-            if confirm_pair:
-                sup_page=review_ui.supplier_confirmation_page(r,s['data']['Vendors'])
-                require(sup_page,'Supplier pair is no longer eligible for single confirmation.')
-                for sf in ('supplier','identity'):
-                    revision['evidence'][sf]['verified']=True
-                    confirmed_keys.append(sf)
-                sup_val=revision['evidence'].get('supplier',{}).get('value','')
-                id_val=revision['evidence'].get('identity',{}).get('value','')
-                revision['events'].append([now(),f"{reviewer} confirmed supplier {sup_val} ({id_val}) against PDF page {sup_page}"])
-            for k in keys:
-                if confirm_pair and k in ('supplier','identity'):
-                    continue
-                if not f.get(f'checked__{k}'):
-                    continue
-                mode=f.get(f'mode__{k}','confirm').strip()
-                raw_page=str(f.get(f'page__{k}','')).strip()
-                page=int(raw_page) if raw_page.isdigit() else 0
-                require(0<page<=r['pages'],f'Check source page for {review_ui.field_label(k)}.')
-                prior_field=r['evidence'][k]
-                orig_val=str(prior_field.get('value') or '').strip()
-                new_val=f.get(f'value__{k}','').strip()
-                field_reason=f.get(f'reason__{k}','').strip()
-                # Unchanged confirmation needs NO typed reason; edited or missing values REQUIRE a reason.
-                if mode=='confirm' and orig_val and (not new_val or new_val==orig_val):
-                    revision['evidence'][k]=dict(prior_field,verified=True,page=page)
-                    revision['events'].append([now(),f"{reviewer} confirmed {k} ({orig_val}) against PDF page {page}"])
+            if confirm_all:
+                # Never silently confirm empty/missing fields; deterministic 3-way match and math still re-run in refresh().
+                plan=review_ui.verification_plan(r,s['data']['Vendors'],s['data']['PO_Lines'])
+                for item in plan['fields']:
+                    k=item['key']
+                    if k not in revision['evidence']:
+                        continue
+                    prior_field=r['evidence'][k]
+                    if not str(prior_field.get('value') or '').strip():
+                        continue
+                    revision['evidence'][k]=dict(prior_field,verified=True,page=item['page'])
                     confirmed_keys.append(k)
-                else:
-                    require(0<len(new_val)<=256,f'Enter the printed value for {review_ui.field_label(k)}.')
-                    require(field_reason,f'Enter a correction reason for edited field {review_ui.field_label(k)}.')
-                    updated={p:prior_field[p] for p in ('amount_kind','line_taxes','tax_source') if p in prior_field}
-                    updated.update(value=new_val,verified=True,page=page,quote='Reviewer transcription',box=None)
-                    revision['evidence'][k]=updated
-                    revision['events'].append([now(),f"{reviewer} corrected {k} from {orig_val or 'missing'} to {new_val} on page {page} · {field_reason}"])
-                    corrected_keys.append(k)
+                if confirmed_keys:
+                    revision['events'].append([now(),f"{reviewer} confirmed {len(confirmed_keys)} extracted readings from blurry scan"])
+            else:
+                if confirm_pair:
+                    sup_page=review_ui.supplier_confirmation_page(r,s['data']['Vendors'])
+                    require(sup_page,'Supplier pair is no longer eligible for single confirmation.')
+                    for sf in ('supplier','identity'):
+                        revision['evidence'][sf]['verified']=True
+                        confirmed_keys.append(sf)
+                    sup_val=revision['evidence'].get('supplier',{}).get('value','')
+                    id_val=revision['evidence'].get('identity',{}).get('value','')
+                    revision['events'].append([now(),f"{reviewer} confirmed supplier {sup_val} ({id_val}) against PDF page {sup_page}"])
+                for k in keys:
+                    if confirm_pair and k in ('supplier','identity'):
+                        continue
+                    if not f.get(f'checked__{k}'):
+                        continue
+                    mode=f.get(f'mode__{k}','confirm').strip()
+                    raw_page=str(f.get(f'page__{k}','')).strip()
+                    page=int(raw_page) if raw_page.isdigit() else 0
+                    require(0<page<=r['pages'],f'Check source page for {review_ui.field_label(k)}.')
+                    prior_field=r['evidence'][k]
+                    orig_val=str(prior_field.get('value') or '').strip()
+                    new_val=f.get(f'value__{k}','').strip()
+                    field_reason=f.get(f'reason__{k}','').strip()
+                    # Unchanged confirmation needs NO typed reason; edited or missing values REQUIRE a reason.
+                    if mode=='confirm' and orig_val and (not new_val or new_val==orig_val):
+                        revision['evidence'][k]=dict(prior_field,verified=True,page=page)
+                        revision['events'].append([now(),f"{reviewer} confirmed {k} ({orig_val}) against PDF page {page}"])
+                        confirmed_keys.append(k)
+                    else:
+                        require(0<len(new_val)<=256,f'Enter the printed value for {review_ui.field_label(k)}.')
+                        require(field_reason,f'Enter a correction reason for edited field {review_ui.field_label(k)}.')
+                        updated={p:prior_field[p] for p in ('amount_kind','line_taxes','tax_source') if p in prior_field}
+                        updated.update(value=new_val,verified=True,page=page,quote='Reviewer transcription',box=None)
+                        revision['evidence'][k]=updated
+                        revision['events'].append([now(),f"{reviewer} corrected {k} from {orig_val or 'missing'} to {new_val} on page {page} · {field_reason}"])
+                        corrected_keys.append(k)
             require(confirmed_keys or corrected_keys,'Tick at least one reading to confirm or edit.')
             r.update(status='Superseded',child=new)
             s['runs'][new]=revision

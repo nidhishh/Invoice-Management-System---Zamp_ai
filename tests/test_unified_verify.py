@@ -231,7 +231,8 @@ class UnifiedVerificationTests(unittest.TestCase):
         with workspace(self.sid) as (s, _):
             r = s['runs'][rid]
             r['verification_mode'] = 'math_erp'
-            for k in ('buyer', 'invoice', 'date', 'net', 'gross', '1.code', '1.qty', '1.rate'):
+            # Include supplier + identity unverified to mirror the real KAVERI & SONS 492 blurry scan.
+            for k in ('supplier', 'identity', 'buyer', 'invoice', 'date', 'net', 'gross', '1.code', '1.qty', '1.rate'):
                 r['evidence'][k]['verified'] = False
             app.refresh(s)
             plan = review_ui.verification_plan(r, s['data']['Vendors'], s['data']['PO_Lines'])
@@ -241,11 +242,54 @@ class UnifiedVerificationTests(unittest.TestCase):
             self.assertIn('OCR could not verify', issues[0])
             # False GST mismatch MUST NOT fire when net/gross are unverified.
             self.assertFalse(any('GST summary mismatch' in m for m in issues))
+            # Line-level gross label must not say Invoice Grand Total.
+            self.assertEqual(review_ui.field_label('1.gross'), 'Line 1 · Line Amount')
+            self.assertEqual(review_ui.field_label('gross'), 'Invoice Grand Total')
 
-        page = self.flow.c.get(f'/runs/{rid}').text
-        self.assertIn('Scan unreadable', page)
-        self.assertIn('Email supplier for clear PDF', page)
-        self.assertNotIn('id="unified-verify"', page)
+        page = self.flow.c.get(f'/runs/{rid}')
+        html = page.text
+        self.assertIn('Scan unreadable', html)
+        self.assertIn('>Accept</button>', html)
+        self.assertIn('>Mail</button>', html)
+        self.assertIn('>Reject</button>', html)
+        self.assertNotIn('id="supplier-check"', html)
+        self.assertNotIn('id="unified-verify"', html)
+        self.assertNotIn('sv-combo-table', html)
+
+        # Single-click Accept confirms all non-empty unverified readings in ONE revision and moves to Ready (never Approved).
+        f = self.flow.form(page)
+        res = self.flow.c.post(
+            f'/claims/{rid}/verify-fields',
+            data=dict(csrf=f['csrf'], key=f['key'], stamp=f['stamp'], confirm_all_readings='1'),
+        )
+        self.assertEqual(res.status_code, 200)
+        new_rid = res.url.path.split('/')[-1]
+        with workspace(self.sid) as (s, _):
+            prior = s['runs'][rid]
+            revised = s['runs'][new_rid]
+            self.assertEqual(prior['status'], 'Superseded')
+            self.assertEqual(revised['status'], 'Ready')
+            for k in ('supplier', 'identity', 'buyer', 'invoice', 'date', 'net', 'gross', '1.code', '1.qty', '1.rate'):
+                self.assertTrue(revised['evidence'][k]['verified'])
+
+        # Suspended KYC stop MUST still override blurry-scan Accept.
+        _, rid_sus = self._upload_clean(ref='INV-4002S', qty=5, po='PO-B', grn='R-B')
+        with workspace(self.sid) as (s, _):
+            s['data']['Vendors'][0]['status'] = 'suspended'
+            r2 = s['runs'][rid_sus]
+            r2['verification_mode'] = 'math_erp'
+            for k in ('supplier', 'identity', 'buyer', 'invoice', 'date', 'net', 'gross', '1.code', '1.qty', '1.rate'):
+                r2['evidence'][k]['verified'] = False
+            app.refresh(s)
+        sus_page = self.flow.c.get(f'/runs/{rid_sus}')
+        self.assertIn('id="supplier-check"', sus_page.text)
+        self.assertIn('Suspended supplier', sus_page.text)
+        fs = self.flow.form(sus_page)
+        blocked = self.flow.c.post(
+            f'/claims/{rid_sus}/verify-fields',
+            data=dict(csrf=fs['csrf'], key=fs['key'], stamp=fs['stamp'], confirm_all_readings='1'),
+        )
+        self.assertEqual(blocked.status_code, 409)
 
     def test_ocr_timeout_shows_retry_and_accepts_retry_from_needs_review(self):
         _, rid = self._upload_clean(ref='INV-4003', qty=5)
