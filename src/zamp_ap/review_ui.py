@@ -726,10 +726,9 @@ def diagnostic_issues(run):
                 items.append(f'Buyer GSTIN ({buyer_val}) did not match any purchase order for this supplier.')
         elif name.startswith('Line ') and (name.endswith('Taxable value and GST') or name.endswith('Extension')):
             ln = name.split()[1]
-            q = ev.get(f'{ln}.qty', {}).get('value') or '?'
-            rt = ev.get(f'{ln}.rate', {}).get('value') or '?'
-            amt = ev.get(f'{ln}.gross', {}).get('value') or '?'
-            msg = f'Line {ln} math mismatch ({q} \u00d7 {rt} vs printed {amt}).'
+            # Surface the actual check detail (including tax basis / GST math) instead of a misleading raw product.
+            detail = (c.get('detail') or '').strip()
+            msg = f'Line {ln} math mismatch \u2014 {detail}.' if detail else f'Line {ln} math mismatch.'
             if msg not in items:
                 items.append(msg)
         elif name in ('Invoice net', 'Invoice gross') and c.get('ok') is False:

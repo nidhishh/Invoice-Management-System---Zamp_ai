@@ -95,8 +95,7 @@ class ReviewDisplay(unittest.TestCase):
                     self.assertTrue(top['is_exact_id'])
                     self.assertEqual(top['hint'], 'Matches vendor register · confirm PDF reading')
                 html = flow.client.get(page.url).text
-                self.assertIn('Confirm supplier identifier on PDF', html)
-                self.assertIn('Accept &amp; Verify Supplier', html)
+                self.assertIn('Confirm supplier', html)
                 self.assertIn(f'/claims/{rid}/verify-supplier', html)
                 self.assertIn(f'/claims/{rid}/verify-supplier-email', html)
                 self.assertIn(f'data-auto-locate="{pending}"', html)
@@ -121,7 +120,8 @@ class ReviewDisplay(unittest.TestCase):
         from pathlib import Path
         js = Path('static/app.js').read_text(encoding='utf-8')
         tpl = Path('templates/review.html').read_text(encoding='utf-8')
-        self.assertIn('id="supplier-verdict-card"', tpl)
+        # Guardrail for the flat 3-case #supplier-check card and its delegated JS hooks.
+        self.assertIn('id="supplier-check"', tpl)
         self.assertIn('data-auto-locate', tpl)
         self.assertIn('data-sv-toggle', tpl)
         self.assertIn('function autoLocateSupplier()', js)
@@ -345,14 +345,12 @@ class ReviewDisplay(unittest.TestCase):
             self.assertIn('Legal Name (unverified scan)', vm['suspended_match_signals'])
         page = flow.client.get(page.url)
         html = page.text
-        self.assertIn('Suspended Vendor &mdash; KYC Hold', html)
-        self.assertIn('Matched on', html)
-        self.assertIn('Highlight on PDF', html)
-        self.assertIn('Printed on Invoice', html)
-        self.assertIn('Reject (Suspended Vendor)', html)
-        self.assertIn('Escalate to Procurement', html)
+        self.assertIn('Suspended supplier', html)
+        self.assertIn('Highlight', html)
+        self.assertIn('Reject', html)
+        self.assertIn('Ask Procurement', html)
         self.assertNotIn('Fix OCR Glitch', html)
-        self.assertNotIn('Accept &amp; Verify Supplier', html)
+        self.assertNotIn('Confirm supplier', html)
         esc = flow.client.post(f'/claims/{rid}/escalate-suspended', data=flow.flow.form(page))
         self.assertEqual(esc.status_code, 200)
         with app.workspace(flow.sid) as (state, _):
@@ -382,8 +380,8 @@ class ReviewDisplay(unittest.TestCase):
             start_count = len(state['data']['Vendors'])
             app.refresh(state)
         page = flow.client.get(page.url)
-        self.assertIn('State 4 &middot; Unknown Vendor', page.text)
-        self.assertIn('Request Onboarding', page.text)
+        self.assertIn('Supplier not in register', page.text)
+        self.assertIn('Request onboarding', page.text)
 
         # Duplicate GSTIN already in Vendor Master must be rejected with 409.
         with app.workspace(flow.sid) as (state, _):
@@ -407,7 +405,7 @@ class ReviewDisplay(unittest.TestCase):
             self.assertFalse(run['evidence']['identity']['verified'])
 
         page = flow.client.get(page.url)
-        self.assertIn('Pending Procurement Approval', page.text)
+        self.assertIn('Onboarding pending', page.text)
 
         # Refreshing with a workbook that does NOT include the vendor preserves pending_vendors.
         with app.workspace(flow.sid) as (state, _):

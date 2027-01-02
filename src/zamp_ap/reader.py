@@ -1177,7 +1177,9 @@ def tag_scan_taxable(fields, rows):
         if (not has_incl and valid_rows and matched_taxable*2>=valid_rows
                 and abs(line_sum-net_paise)<abs(line_sum-gross_paise)):
             for i in range(1,count+1):
-                if evidence[f'{i}.gross']['verified'] and not evidence[f'{i}.gross'].get('amount_kind'):
+                # Tag every row on a proven Taxable+GST table (including smudged/unverified lines)
+                # so correcting a line later doesn't fall back to post-GST Gross math.
+                if not evidence[f'{i}.gross'].get('amount_kind'):
                     evidence[f'{i}.gross']['amount_kind']='taxable'
                     evidence[f'{i}.gross'].setdefault('line_taxes',{})
 

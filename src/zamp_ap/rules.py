@@ -186,9 +186,21 @@ def review(state,r,now,advance=None):
     gst=tax_evidence(r,summary)
     r['gst_summary_paise']=summary
     taxable={}
+    # Infer table-wide Taxable+GST mode for legacy/smudged lines missing amount_kind when
+    # other rows in the same table are tagged taxable, a GST summary exists, and no line is incl.
+    table_is_taxable=(
+        bool(summary)
+        and any(e[f'{j}.gross'].get('amount_kind')=='taxable' for j in range(1,r['count']+1))
+        and not any(str(e[f'{j}.basis']['value'] or '').strip().lower()=='incl' for j in range(1,r['count']+1))
+    )
     for i in range(1,r['count']+1):
         item=e[f'{i}.gross']
-        if item.get('amount_kind')!='taxable': continue
+        if item.get('amount_kind')!='taxable':
+            # Only treat an untagged line as taxable when verified qty * rate equals printed taxable value.
+            qv,rv,gv=read(f'{i}.qty'),read(f'{i}.rate'),read(f'{i}.gross')
+            if not (table_is_taxable and qv is not None and rv is not None and gv is not None
+                    and qv>0 and rv>0 and money(qv*rv)==money(gv)):
+                continue
         # On independently verified Taxable + GST tables, accept blank or unverified 'excl'
         # basis only when Qty * Rate == Taxable and every line GST column reconciles to the paisa.
         # Unverified 'incl' (or any other value) still requires explicit verification.

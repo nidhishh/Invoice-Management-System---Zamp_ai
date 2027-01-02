@@ -118,8 +118,8 @@ class UnifiedVerificationTests(unittest.TestCase):
             self.assertEqual(plan['root_count'], 2)
 
         page = self.flow.c.get(f'/runs/{rid}')
-        self.assertIn('Accept Supplier &amp; Confirm 1 Reading', page.text)
-        # Redundant tall .review-proof box must be suppressed when #supplier-verdict-card is active.
+        self.assertIn('Confirm supplier &amp; 1 reading', page.text)
+        # Redundant tall .review-proof box must be suppressed when #supplier-check is active.
         self.assertNotIn('<div class="review-proof', page.text)
         f = self.flow.form(page)
         res = self.flow.c.post(
@@ -262,7 +262,7 @@ class UnifiedVerificationTests(unittest.TestCase):
         page = self.flow.c.get(f'/runs/{rid}')
         self.assertIn('OCR timed out', page.text)
         self.assertIn('Retry reading', page.text)
-        self.assertNotIn('id="supplier-verdict-card"', page.text)
+        self.assertNotIn('id="supplier-check"', page.text)
         res = self.flow.c.post(f'/claims/{rid}/retry', data=self.flow.form(page), follow_redirects=False)
         self.assertEqual(res.status_code, 303)
         with workspace(self.sid) as (s, _):
@@ -285,7 +285,7 @@ class UnifiedVerificationTests(unittest.TestCase):
             self.assertEqual(r.get('control_hold', {}).get('name'), 'Possible duplicate')
         html = self.flow.c.get(f'/runs/{rid}').text
         self.assertIn('Duplicate blocked', html)
-        self.assertNotIn('id="supplier-verdict-card"', html)
+        self.assertNotIn('id="supplier-check"', html)
 
     def test_scan_ocr_pages_retries_lighter_scale_on_timeout(self):
         import subprocess
@@ -329,3 +329,61 @@ class UnifiedVerificationTests(unittest.TestCase):
             out2 = reader.scan_ocr_pages(raw, 1, deadline=None)
         self.assertTrue(out2['timed_out'])
         self.assertEqual(out2['rows'], [])
+
+    def test_ti103_smudged_taxable_line_clears_without_math_loop(self):
+        # Regression: on a 3-line Taxable+GST invoice (like TI-103), if line 1 was smudged during OCR
+        # and therefore lacked amount_kind='taxable' while lines 2 & 3 were tagged, verifying line 1
+        # must infer taxable mode and clear to Ready instead of looping on post-GST Gross math.
+        buf = io.BytesIO()
+        samples.invoice(buf, 'TI-103', [('PO-A', 'R-A', 12), ('PO-B', 'R-B', 1), ('PO-C', 'R-C', 3)])
+        page = self.flow.c.post('/uploads', data=self.flow.form(), files={'files': ('TI-103.pdf', buf.getvalue())})
+        rid = page.url.path.split('/')[-1]
+        with workspace(self.sid) as (s, _):
+            r = s['runs'][rid]
+            r['evidence']['net'].update(value='236165.96', verified=True)
+            r['evidence']['gross'].update(value='275637.00', verified=True)
+            r['evidence']['tax'].update(value='', verified=False)
+            # Use dedicated PO/GRN IDs and append (do not clear) so seeded Prior_Approvals stay valid.
+            specs = [
+                ('PO-T103-1', 'R-T103-1', '1006', 'BAG', '12', '1947.83', '23373.96', '5'),
+                ('PO-T103-2', 'R-T103-2', '998533', 'MONTH', '1', '36026.00', '36026.00', '18'),
+                ('PO-T103-3', 'R-T103-3', '8471', 'PCS', '3', '58922.00', '176766.00', '18'),
+            ]
+            # Seed synthetic OCR GST summary rows so tax_evidence() produces summary={'CGST':..., 'SGST':...}.
+            r['ocr_rows'] = [
+                dict(page=1, text='CGST 19735.63', tax_column='CGST 19735.63'),
+                dict(page=1, text='SGST 19735.63', tax_column='SGST 19735.63'),
+                dict(page=1, text='Round Off -0.22', tax_column='Round Off -0.22'),
+            ]
+            r['components'] = ['CGST 19735.63', 'SGST 19735.63', 'Round Off -0.22']
+            for idx, (po_id, rec_id, code, unit, qty, rate, taxable_amt, pct) in enumerate(specs, 1):
+                s['data']['PO_Lines'].append(dict(
+                    po_id=po_id, line_id='1', vendor_id='V1', buyer_id=r['evidence']['buyer']['value'],
+                    item_code=code, description=f'Item {idx}', unit=unit, ordered_qty=qty,
+                    net_rate=rate, tax_rate=pct, gross_limit='500000.00', currency='INR', approved_version='1',
+                ))
+                s['data']['Receipts'].append(dict(
+                    receipt_id=rec_id, receipt_line_id='1', po_id=po_id, line_id='1',
+                    counted_qty=qty, unit=unit, received_on='2026-12-01',
+                ))
+                r['evidence'][f'{idx}.po'].update(value=po_id, verified=True)
+                r['evidence'][f'{idx}.receipt'].update(value=rec_id, verified=True)
+                r['evidence'][f'{idx}.code'].update(value=code, verified=True)
+                r['evidence'][f'{idx}.unit'].update(value=unit, verified=True)
+                r['evidence'][f'{idx}.qty'].update(value=qty, verified=True)
+                r['evidence'][f'{idx}.rate'].update(value=rate, verified=True)
+                r['evidence'][f'{idx}.percent'].update(value=pct, verified=True)
+                r['evidence'][f'{idx}.basis'].update(value='excl', verified=True)
+                gross_ev = r['evidence'][f'{idx}.gross']
+                gross_ev.update(value=taxable_amt, verified=True)
+                if idx == 1:
+                    # Simulate legacy/smudged line 1 missing amount_kind='taxable'.
+                    gross_ev.pop('amount_kind', None)
+                    gross_ev.pop('line_taxes', None)
+                else:
+                    gross_ev['amount_kind'] = 'taxable'
+                    gross_ev['line_taxes'] = {}
+            app.refresh(s)
+            issues = review_ui.diagnostic_issues(r)
+            self.assertEqual(r['status'], 'Ready', f"Unexpected checks: {[c for c in r['checks'] if not c['ok']]}")
+            self.assertFalse(any('math mismatch' in m.lower() for m in issues), f"Unexpected issues: {issues}")

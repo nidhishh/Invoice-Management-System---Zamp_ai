@@ -2100,6 +2100,94 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
 .sv-combo-form { display: grid; gap: 10px; }
 .sv-combo-table { margin: 0; border: 1px solid var(--vel-line); border-radius: 5px; overflow: hidden; }
 
+/* Flat 3-case archival Supplier Check card (#supplier-check) — stays above 768px fold. */
+.sup-card {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  background: var(--vel-pin);
+  border: 1px solid var(--vel-line-strong);
+  border-left: 3px solid var(--brass-accent);
+  border-radius: 5px;
+  display: grid;
+  gap: 8px;
+}
+.sup-card.is-suspended {
+  background: var(--vermilion-bg);
+  border-color: var(--vermilion-line);
+  border-left-color: var(--vermilion-accent);
+}
+.sup-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.sup-head strong {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.sup-card.is-suspended .sup-head strong { color: var(--vermilion); }
+.sup-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.sup-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.sup-locate {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.sup-line {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+  line-height: 1.4;
+}
+.sup-line b { color: var(--ink); }
+.sup-diff {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  background: var(--vel-sheet);
+  border: 1px solid var(--vel-line);
+  border-radius: 4px;
+  font-size: 12px;
+}
+.sup-diff-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+.sup-diff-row > span:first-child { color: var(--muted); font-size: 11px; }
+.sup-candidates {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--ink-2);
+  display: grid;
+  gap: 2px;
+}
+.sup-combo { display: grid; gap: 8px; }
+.sup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sup-actions form { margin: 0; }
+.sup-actions .quiet-reject { margin-left: auto; }
+
 /* Unified Multi-Field Verification Table (confirm unchanged with 0 reason, edit with reason). */
 .uv-card {
   margin: 0 16px 14px;
