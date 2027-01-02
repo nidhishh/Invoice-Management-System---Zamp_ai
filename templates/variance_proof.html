@@ -1,0 +1,21 @@
+{% set proof=r.variance_proof %}
+<div class="pad">
+  <h3>Supplier price history</h3>
+  {% if proof.count_hit %}<p>{{proof.count}} of the latest {{1 + (proof.rows|selectattr('last_five')|list|length)}} claims exceeded agreed prices. Review starts at 3 in 5.</p>{% endif %}
+  {% if proof.amount_hit %}<p>{{proof.total}} above agreed prices in 30 days, including this invoice. Review starts at ₹5,000.</p>{% endif %}
+  <details>
+    <summary>See contributing invoices</summary>
+    <p>Amounts include rejected claims and show excess billed before GST, not money paid.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Invoice</th><th>Decision</th><th class="num">Excess</th><th>Window</th></tr></thead>
+      <tbody>
+        <tr><td>{{title}}</td><td>This invoice</td><td class="num">{{proof.current}}</td><td>Both</td></tr>
+        {% for item in proof.rows %}
+        <tr><td>{{item.invoice}}</td><td>{{item.status}}</td><td class="num">{{item.excess}}</td>
+          <td>{{'Both' if item.last_five and item.month else 'Last 5' if item.last_five else '30 days'}}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    <small>Both includes the last 5 claims and the last 30 days. Each claim counts once per window.</small>
+  </details>
+</div>

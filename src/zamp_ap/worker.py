@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 # Package-qualified imports and centralized samples path for the src/ layout.
 from zamp_ap.paths import SAMPLES_DIR
 from zamp_ap.procurement import D, balances, money
-from zamp_ap.rules import refresh, cash, internal_issue, routing_verified
+from zamp_ap.rules import refresh, cash, internal_issue, routing_verified, receipt_gap
 from zamp_ap import advances
 
 DEFAULTS=dict(strict=False,limit=25000,finance=100000)
@@ -115,8 +115,9 @@ def issue(r):
 
 def waiting_item(r,owner,at):
     """An assignment is not evidence that a message went out."""
-    follow=r.get('followup') or {}
-    sent=follow.get('state')=='dispatched'
+    watch=r.get('receipt_watch')
+    follow=watch or r.get('followup') or {}
+    sent=bool(watch) or follow.get('state')=='dispatched'
     requested=r.get('requested')
     if not sent and not requested:
         return dict(who=owner,message='No message sent',channel='Assigned',when='',
@@ -135,9 +136,18 @@ def waiting_item(r,owner,at):
     chase=bool(due and due<=at)
     return dict(who=follow.get('to','Supplier') if sent else 'Supplier',
                 message=follow.get('message') if sent else 'Correction requested. Original message unavailable.',
-                channel='Simulated' if sent and follow.get('channel')=='Demo outbox' else 'Sent externally',
+                channel='Monitoring receipt · No email sent' if watch else 'Simulated' if sent and follow.get('channel')=='Demo outbox' else 'Sent externally',
                 when_ist=ist(when),due_ist=ist(due),when=when.isoformat() if when else '',due=due.isoformat() if due else '',
-                action='Follow up now' if chase else 'Check for reply',chase=chase)
+                action='Follow up now' if chase else 'Review receipt' if watch else 'Check for reply',chase=chase)
+
+def monitor_receipt(r,reviewer,at,require):
+    gap=receipt_gap(r)
+    require(gap and not r.get('receipt_watch') and (r.get('internal_assignment') or {}).get('target')=='Receiving',
+            'Refresh this invoice. Only a verified receipt shortage can be monitored.')
+    due=(at+timedelta(days=1)).isoformat()
+    r['receipt_watch']=dict(label=gap['label'],baseline=gap,to='Receiving',time=at.isoformat(),next_check=due,
+                            message=f"{gap['label']}: waiting for {gap['missing']} more {gap['unit']}.")
+    r['events'].append([at.isoformat(),f"{reviewer} started monitoring {gap['label']} until {due}. No email sent."])
 
 def route(s,r,role):
     st=r['status']
@@ -147,7 +157,12 @@ def route(s,r,role):
     act,target,why=issue(r)
     owner='AP'
     bucket='Exceptions'
-    if waiting: owner=follow.get('to','Supplier'); bucket='Waiting'; act='Await '+owner.lower()
+    if r.get('receipt_watch'):
+        waiting=True
+        owner='Receiving'
+        bucket='Waiting'
+        act='Monitor receipt'
+    elif waiting: owner=follow.get('to','Supplier'); bucket='Waiting'; act='Await '+owner.lower()
     elif st=='Needs review' and r.get('internal_assignment'): owner=target
     elif st=='Processing': bucket=act='Processing'
     elif st=='Failed': act='Retry now' if r.get('next_retry_at') else 'Retry reading'
@@ -160,7 +175,8 @@ def route(s,r,role):
         act={'Approved':'View posting','Duplicate blocked':'View original'}.get(st,'View decision')
         owner=r.get('decision',{}).get('actor','Worker')
     risk=gross(r) if st=='Duplicate blocked' else money(r.get('verified_overcharge') or '0')
-    if not risk and bucket=='Exceptions' and target=='Receiving': risk=gross(r)
+    if not risk and bucket=='Exceptions' and target=='Receiving':
+        risk=(receipt_gap(r) or {}).get('exposure',0)
     age=max(0,int((datetime.now(timezone.utc)-datetime.fromisoformat(r['events'][0][0])).total_seconds()/60))
     # Single AP account owns all open Exceptions and Ready invoices while owner/target indicates who to contact.
     return dict(bucket=bucket,decision=decision,owner=owner,action=act,target=target,why=why,

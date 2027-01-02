@@ -53,10 +53,31 @@ if (drop) {
     start(e.dataTransfer.files);
   };
   const params = new URLSearchParams(location.search);
-  if (all('.pill').some(b=>b.dataset.filter===params.get('filter'))) filter=params.get('filter');
+  const pills = all('.pill[data-filter]');
+  const urlFilter = params.get('filter');
+  let savedFilter = '';
+  try { savedFilter = sessionStorage.getItem('payproofQueueFilter') || ''; } catch {}
+  if (urlFilter && pills.some(b => b.dataset.filter === urlFilter)) filter = urlFilter;
+  else if (savedFilter && pills.some(b => b.dataset.filter === savedFilter)) filter = savedFilter;
   $('#query').oninput = applyFilters;
   applyFilters();
   showRecordedApproval();
+  // Continuous Dashboard approval: reopen next eligible quick-approval dialog or announce completion.
+  if (params.get('next_approve') === '1' || params.get('all_approved') === '1') {
+    const clean = new URLSearchParams(location.search);
+    const shouldOpen = clean.get('next_approve') === '1';
+    const doneAll = clean.get('all_approved') === '1';
+    clean.delete('next_approve');
+    clean.delete('all_approved');
+    const qs = clean.toString();
+    window.history.replaceState(null, '', '/' + (qs ? '?' + qs : ''));
+    if (shouldOpen) {
+      const nextDlg = $('dialog.quick');
+      if (nextDlg) nextDlg.showModal();
+    } else if (doneAll) {
+      notify('All ready invoices approved.');
+    }
+  }
 }
 function refreshWaiting() {
   const body=$('#waiting-list tbody');
@@ -448,6 +469,7 @@ document.addEventListener('click',e=>{
   if (d.demo) start(null,d.demo);
   if (d.filter) {
     filter=d.filter;
+    try { sessionStorage.setItem('payproofQueueFilter', filter); } catch {}
     window.history.replaceState(null,'','/?filter='+encodeURIComponent(filter));
     applyFilters();
   }
@@ -510,8 +532,47 @@ document.addEventListener('click',e=>{
     }
     return;
   }
+  // Toggle inline Edit mode for one row inside Unified Verification (only edits require a reason).
+  if (d.uvEdit) {
+    const key = d.uvEdit;
+    const editRow = $('[data-uv-edit-row="' + key + '"]');
+    const modeInput = $('[data-uv-mode="' + key + '"]');
+    const valInput = $('[data-uv-value="' + key + '"]');
+    const reasonInput = $('[data-uv-reason="' + key + '"]');
+    const chk = $('[data-uv-check="' + key + '"]');
+    if (!editRow || !modeInput) return;
+    const opening = editRow.hidden;
+    editRow.hidden = !opening;
+    b.setAttribute('aria-expanded', String(opening));
+    b.textContent = opening ? 'Cancel edit' : 'Edit';
+    modeInput.value = opening ? 'edit' : 'confirm';
+    if (valInput) valInput.required = opening;
+    if (reasonInput) reasonInput.required = opening;
+    if (opening && chk) {
+      chk.checked = true;
+      valInput?.focus();
+    }
+    updateUvSubmit();
+    return;
+  }
+  // Skip directly to the next Ready quick-approval dialog without approving the current invoice.
+  if (b.hasAttribute('data-skip-next')) {
+    const cur = b.closest('dialog.quick');
+    const dialogs = all('dialog.quick');
+    const idx = dialogs.indexOf(cur);
+    if (cur && dialogs.length > 1) {
+      cur.close();
+      const next = dialogs[(idx + 1) % dialogs.length];
+      if (next) next.showModal();
+    }
+    return;
+  }
   if (b.matches('[data-close]')) b.closest('dialog').close();
-  if ((b.id==='confirm'||b.hasAttribute('data-confirm')) && b.form.reportValidity()) {
+  if ((b.id==='confirm'||b.hasAttribute('data-confirm')||b.hasAttribute('data-confirm-next')) && b.form) {
+    // Preserve active queue filter across approval redirects (and flag continuous next-invoice flow).
+    if (b.form.elements.return_filter) b.form.elements.return_filter.value = filter || '';
+    if (b.form.elements.next_action) b.form.elements.next_action.value = b.hasAttribute('data-confirm-next') ? 'next' : '';
+    if (!b.form.reportValidity()) return;
     b.disabled=true;
     if (b.form.dataset.run) {
       try {
@@ -521,6 +582,28 @@ document.addEventListener('click',e=>{
     HTMLFormElement.prototype.submit.call(b.form);
   }
 });
+
+// Keep Unified Verification submit label & disabled state synced with deliberately ticked rows.
+function updateUvSubmit() {
+  const form = $('#unified-verify');
+  const btn = $('[data-uv-submit]');
+  if (!form || !btn) return;
+  const checked = all('[data-uv-check]', form).filter(el => el.checked).length;
+  btn.disabled = checked === 0;
+  btn.textContent = checked === 0
+    ? 'Select readings to confirm'
+    : 'Confirm ' + checked + ' reading' + (checked === 1 ? '' : 's') + ' & recheck';
+}
+document.addEventListener('change', e => {
+  if (e.target.matches('[data-uv-check]')) {
+    updateUvSubmit();
+    if (e.target.checked) {
+      const src = all('[data-locate][data-box]').find(f => f.dataset.locate === e.target.dataset.uvCheck);
+      if (src) focusField(src);
+    }
+  }
+});
+updateUvSubmit();
 document.addEventListener('submit',e=>{
   if (e.target.closest('#approve,dialog.quick')) e.preventDefault();
 });
@@ -530,10 +613,18 @@ document.addEventListener('keydown',e=>{
 
 function restoreQueueLink() {
   const back=$('#return-queue');
-  if (!back || !document.referrer) return;
-  const from=new URL(document.referrer);
-  if (from.origin===location.origin && from.pathname==='/' && from.searchParams.has('filter'))
-    back.href='/'+from.search;
+  if (!back) return;
+  if (document.referrer) {
+    const from=new URL(document.referrer);
+    if (from.origin===location.origin && from.pathname==='/' && from.searchParams.has('filter')) {
+      back.href='/'+from.search;
+      return;
+    }
+  }
+  try {
+    const saved = sessionStorage.getItem('payproofQueueFilter');
+    if (saved) back.href='/?filter='+encodeURIComponent(saved);
+  } catch {}
 }
 restoreQueueLink();
 

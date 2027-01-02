@@ -39,6 +39,25 @@
 {% set link=case.get('proposal') %}
 {% set priced=r.comparison|default([])|selectattr('delta','defined')|list %}
 <section class="card review-choice">
+{% if r.get('variance_proof') %}{% include 'variance_proof.html' %}{% endif %}
+{% if r.status=='Ready' and r.get('receipt_resolution') %}
+{% set resolved=r.receipt_resolution %}
+<div class="pad"><h3>Receipt confirmed</h3>
+<p>{{resolved.label}} now has {{resolved.available}} {{resolved.unit}} available, up from {{resolved.previous}}.
+All {{resolved.requested}} billed units are covered. Your approval is still required.</p></div>
+{% elif task.gap and task.gap.po %}
+{% set gap=task.gap %}
+<div class="pad">
+<h3>{{gap.missing}} {{gap.unit}} unconfirmed{% if gap.exposure is defined %} · {{cash(gap.exposure)}} before GST{% endif %}</h3>
+<p>Of {{gap.received}} {{gap.unit}} received, earlier approvals used {{gap.used}}. That leaves {{gap.available}} for the {{gap.requested}} billed on this invoice.</p>
+<details><summary>View investigation · {{gap.po}} · line {{gap.line}}</summary>
+<p>{{gap.label}} · {{gap.received}} {{gap.unit}} recorded.</p>
+{% for claim in gap.prior %}<p>{{claim.invoice}} previously claimed {{claim.qty}} {{gap.unit}}.</p>{% endfor %}
+{% for alt in gap.alternatives %}<p>{{alt.ref}} · {{alt.qty}} {{alt.unit}} available. Confirm the reference before reallocating.</p>
+{% else %}<p>No other receipt was found for this order line.</p>{% endfor %}
+{% if actor=='AP executive' and not task.waiting %}<button type="button" class="link" data-verify-fields>Check or correct the invoice reading</button>{% endif %}
+</details></div>
+{% endif %}
 {% set thread=s.runs.get(r.parent) if r.parent and s.runs.get(r.parent) and s.runs[r.parent].followup else r %}
 {% if thread.followup and thread.followup.to=='Supplier' %}
 <details class="pad" {% if thread.followup.state in ('draft','failed') %}open{% endif %}><summary>Supplier &middot; {{thread.followup.reply or {'accepted':'Accepted by provider (delivery pending)','sent_manually':'Marked sent manually','draft':'Draft only (not sent)','dispatched':'Request sent','sending':'Sending request','failed':'Delivery failed'}.get(thread.followup.state,thread.followup.state)}}</summary>
@@ -77,6 +96,13 @@
 {% if check_supplier %}{% set vm=review_ui.vendor_matches(r, s.data.Vendors, s.data.PO_Lines, s.data.Receipts, s.get('pending_vendors')) %}{% endif %}
 {% set is_suspended_verdict=check_supplier and vm is defined and vm.state=='suspended' %}
 {% set supplier_page=review_ui.supplier_confirmation_page(r,s.data.Vendors) if supplier_missing and not is_suspended_verdict and actor=='AP executive' else none %}
+{# Centralized exception priority: Duplicate/Control Hold > OCR Timeout > Unreadable Scan (4+) > Supplier / Inline 1-3 fields. #}
+{% set has_dup_stop=(r.control_hold or r.duplicate_matches or r.status=='Duplicate blocked') %}
+{% set vplan=review_ui.verification_plan(r,s.data.Vendors,s.data.PO_Lines) if active and not task.waiting and not r.requested and r.status=='Needs review' else none %}
+{% set is_ocr_timeout=vplan and vplan.bucket=='ocr_timeout' and not has_dup_stop %}
+{% set is_unreadable_scan=vplan and vplan.bucket=='unreadable_scan' and not has_dup_stop and not is_ocr_timeout %}
+{% set show_sv_card=active and not task.waiting and not r.requested and not has_dup_stop and not is_ocr_timeout and check_supplier and vm is defined and not source_missing and (supplier_missing or is_suspended_verdict) %}
+{% set show_uv_card=vplan and vplan.bucket=='inline_fields' and vplan.fields and actor=='AP executive' and not has_dup_stop and not show_sv_card and not source_missing and not task.excess and not task.gap and not link and not (r.round_review and not r.round_verified) and not r.vendor_status=='suspended' and not r.matched_vendor_status=='suspended' and task.target=='AP' %}
 <div class="invoice-totals">
 {% for label,value,state in review_ui.amount_summary(r) %}
 {# Use alias "total" instead of raw key "gross" in the top review panel to keep internal jargon out of the panel HTML. #}
@@ -85,12 +111,65 @@
 <small class="{{'confirmed' if state in ('Verified','AP verified','Applied','After advance') else 'uncertain'}}">{{state}}</small></div>
 {% endfor %}
 </div>
+{# Archival plain-text Gmail Reply Triage strip: strictly advisory, never overrides verified PDF/GRN math. #}
+{% if r.mail_replies %}
+{% set latest=r.mail_replies[-1] %}
+<section class="reply-triage-strip {{'is-warning' if latest.security_warning else ('is-reviewed' if not latest.unread else '')}}" aria-label="Vendor email reply triage">
+<div class="reply-triage-head">
+<div class="reply-triage-meta">
+<span class="reply-eyebrow">Gmail reply</span>
+<span class="reply-intent-pill {{'is-alert' if latest.security_warning else ''}}">{{latest.intent_label}}</span>
+{% if latest.sender_mismatch %}<span class="reply-mismatch-tag" title="Original invoice sender differs from reply sender">Different sender &mdash; verify identity</span>{% endif %}
+</div>
+<small class="mono reply-time">{{latest.sender or 'Unknown sender'}}{% if latest.received_at %} &middot; {{review_ui.format_ist(latest.received_at)}}{% endif %}</small>
+</div>
+<blockquote class="reply-quote">{{latest.excerpt}}</blockquote>
+{% if latest.security_warning %}
+<p class="reply-warning-copy">{{latest.summary}}</p>
+{% endif %}
+{% if latest.entities %}
+<div class="reply-entities" aria-label="Mentioned procurement records">
+{% for ent in latest.entities %}
+<span class="reply-chip {{'is-open' if ent.open else ('is-missing' if not ent.exists else 'is-closed')}}" title="{{ent.detail}}"><i aria-hidden="true"></i><b class="mono">{{ent.ref}}</b> {{ent.detail}}</span>
+{% endfor %}
+</div>
+{% endif %}
+<div class="reply-triage-foot">
+<span class="reply-advisory-note">Email context only &mdash; cannot override verified PDF or GRN records.</span>
+<div class="reply-actions">
+{% if latest.suggested_link and active and not latest.applied_link and not latest.security_warning and not latest.sender_mismatch and not r.requested %}
+<form method="post" action="/claims/{{r.id}}/apply-reply-link">{{hidden(r)}}<input type="hidden" name="reply_id" value="{{latest.id}}"><button class="primary" type="submit">Confirm {{latest.suggested_link.po}} / {{latest.suggested_link.receipt}} &amp; Recheck</button></form>
+{% endif %}
+{% if latest.intent=='delivery_update' and task.gap and not r.receipt_watch and active %}
+<form method="post" action="/claims/{{r.id}}/monitor-receipt">{{hidden(r)}}<button class="secondary" type="submit">Monitor receipt (24h)</button></form>
+{% endif %}
+{% if latest.unread %}
+<form method="post" action="/claims/{{r.id}}/ack-reply">{{hidden(r)}}<button class="secondary" type="submit">Mark reply reviewed</button></form>
+{% endif %}
+</div>
+</div>
+{% if r.mail_replies|length > 1 %}
+<details class="reply-earlier"><summary>Earlier replies ({{r.mail_replies|length - 1}})</summary>
+{% for old_m in r.mail_replies[:-1]|reverse %}
+<div class="reply-earlier-row"><small class="mono">{{old_m.sender}} &middot; {{review_ui.format_ist(old_m.received_at)}} &middot; {{old_m.intent_label}}</small><p>{{old_m.excerpt}}</p></div>
+{% endfor %}
+</details>
+{% endif %}
+</section>
+{% endif %}
+{# Suppress redundant .review-proof box when #supplier-verdict-card is active so primary buttons stay above 768px. #}
+{% if not show_sv_card %}
 <div class="review-proof {{'clear' if r.status in ('Ready','Approved') and not r.competition else 'check'}}">
 {{icon('shield-check' if r.status in ('Ready','Approved') and not r.competition else 'circle-alert',23)}}
 <div>
 {% if active %}<div class="review-owner"><span>{{'Waiting' if task.waiting else 'Approval' if r.status=='Ready' else 'Review required'}}</span><span>Owner &middot; {{task.owner}}</span></div>{% endif %}
 {# Order review banner strictly by business severity: real AP blockers (Duplicate, Suspended, Overcharge, Short GRN, Ambiguous PO) always lead. #}
 {% if r.decision %}<h3>{{r.status}} by {{r.decision.actor}}</h3><p>{{r.decision.reason or 'No payment was sent.'}}</p>
+{% elif r.receipt_watch %}
+<h3>Waiting for Receiving to update the receipt</h3>
+<p>{{task.wait.message}} Follow up by {{task.wait.due_ist}}. No email sent.</p>
+<div class="actions"><a class="primary" href="/imports">Import updated records</a>
+<form method="post" action="/claims/{{r.id}}/stop-monitoring">{{hidden(r)}}<button class="secondary">Return to Decide</button></form></div>
 {% elif task.waiting %}<h3>Waiting for {{r.followup.to if r.followup else task.owner}}</h3><p>{{'Check the request or record a reply in Details.' if r.followup else 'This invoice is assigned to another reviewer.'}}</p>
 {% elif r.control_hold and r.status!='Duplicate blocked' %}<h3>{{r.control_hold.name}}</h3><p>{{r.control_hold.detail}}</p>
 {% elif r.status=='Duplicate blocked' %}<h3>Duplicate blocked</h3><p>This invoice matches a previously approved claim.</p>
@@ -102,6 +181,12 @@
 {% if priced|length==1 and priced[0].delta==0 %}{% set row=priced[0] %}The supplier billed {{amount(row.net_rate)}} per unit before GST, exactly what {{row.po}} allows. Receipt {{row.receipt}} covers all {{row.qty}} units billed.
 {% elif priced|selectattr('delta')|list %}The prices fall within the allowed limits, and the receipts cover the quantities billed.
 {% else %}The quantities and prices match the orders and receipts. The amount due is {{cash(r.due_paise)}}.{% endif %}</p>{% endif %}
+{% if not r.competition %}
+<p>Supplier verified. No duplicate claim found.
+{% if r.advances %}After deducting {{cash(r.advances|sum(attribute='paise'))}} in advances, {{cash(r.due_paise)}} remains payable.{% endif %}
+Approval records the invoice for export. It does not send payment.</p>
+{% if actor=='AP executive' %}<button type="button" class="link" data-verify-fields>Check or correct a reading</button>{% endif %}
+{% endif %}
 {% elif r.status=='Needs review' and source_missing %}
 <h3>Procurement records unavailable</h3>
 <p>{{s.sync_error or 'Refresh the purchasing source or import a validated workbook.'}}</p>
@@ -114,6 +199,11 @@
 <h3>The supplier charged {{cash(task.excess)}} too much</h3>
 <p>{% if higher|length==1 %}{% set row=higher[0] %}Before GST, the supplier billed {{amount(row.net_rate)}} per unit instead of the agreed {{amount(row.po_rate)}}. Across {{row.qty}} units, that’s {{cash(task.risk)}} extra before GST and {{cash(task.excess)}} including GST.
 {% else %}Across {{higher|length}} items, the supplier charged {{cash(task.risk)}} more than the agreed prices before GST. Including GST, the difference is {{cash(task.excess)}}.{% endif %}</p>
+{% elif task.gap %}
+{% if not task.gap.po %}<h3>{{task.summary}}</h3>{% endif %}
+<p>{% if task.gap.alternatives %}Ask Receiving which receipt covers the remaining units.{% else %}Ask Receiving to update {{task.gap.label}} if the goods arrived.{% endif %} Monitoring rechecks imported records and sends no email.</p>
+<form method="post" action="/claims/{{r.id}}/monitor-receipt">{{hidden(r)}}
+<button class="primary">Monitor receipt for 24 hours</button></form>
 {% elif short_receipts %}
 <h3>Billed quantity exceeds goods receipt</h3>
 <p>{% for c in short_receipts %}{{c.name}}: {{c.detail}}{% if not loop.last %} &middot; {% endif %}{% endfor %}. Confirm the physical count with Receiving before paying.</p>
@@ -143,14 +233,108 @@
 <p>{{e.supplier.value or 'This supplier'}} ({{e.identity.value or 'missing ID'}}) was not found among your {{vm.total_vendors}} loaded vendor{{'' if vm.total_vendors==1 else 's'}}. Request onboarding or reject.</p>
 {% endif %}
 {% elif r.round_review and not r.round_verified %}<h3>Verify the round-off</h3><p>{{r.round_review.claim}} &middot; Calculated {{cash(r.round_review.expected)}} &middot; Limit &plusmn;&#8377;1</p>
+{% elif is_ocr_timeout %}
+<h3>{{vplan.headline}}</h3>
+<p>{{vplan.subtitle}}</p>
+<div class="scan-stop-actions">
+<form method="post" action="/claims/{{r.id}}/retry">{{hidden(r)}}<button class="primary" type="submit">Retry reading</button></form>
+<button type="button" class="quiet-reject" data-open="reject">Reject</button>
+</div>
+{% elif is_unreadable_scan and not show_sv_card %}
+<h3>{{vplan.headline}}</h3>
+<p>{{vplan.subtitle}}</p>
+<div class="scan-stop-actions">
+<button type="button" class="primary" data-sv-toggle="scan-email-drawer" aria-expanded="false" aria-controls="scan-email-drawer">Email supplier for clear PDF</button>
+<button type="button" class="quiet-reject" data-open="reject" data-reject-reason="Scan unreadable — requested clear PDF from supplier">Reject</button>
+</div>
+<div class="sv-drawer" id="scan-email-drawer" hidden>
+<form class="sv-correct-form" method="post" action="/claims/{{r.id}}/verify-supplier-email">{{hidden(r)}}
+<textarea id="scan-email-msg" name="message" rows="3" required>Hello {{e.supplier.value or 'there'}}, we could not verify the printed text on invoice {{title}}. Please send a clear PDF copy so we can complete review.</textarea>
+<div class="sv-action-row">
+<button class="primary" type="submit">Send / Save Draft</button>
+<button class="secondary" type="button" data-copy-target="#scan-email-msg">Copy draft</button>
+</div>
+</form>
+</div>
+{% elif show_uv_card %}
+<h3>{{vplan.headline}}</h3>
+<p>{{vplan.subtitle}}</p>
 {% elif diag_issues and task.target=='AP' %}
 <h3>Check the printed values</h3>
 <ul class="issue-list">{% for msg in diag_issues %}<li>{{msg}}</li>{% endfor %}</ul>
 {% if case.mode and 'incomplete' in case.mode %}<p>Automatic investigation stopped before completing these checks.</p>{% endif %}
 {% else %}<h3>{{task.action}}</h3><p>{{task.why}}</p>{% endif %}
 </div></div>
-{# Inline Multi-Identifier Smart Verdict Card: separates read confidence, register existence, authorization, and delivery. #}
-{% if active and not task.waiting and not r.requested and check_supplier and vm is defined and not source_missing and (supplier_missing or is_suspended_verdict) %}
+{% endif %}
+{# Unified 1-3 field resolver (with inline 1-char Buyer GSTIN typo quick-fix above the form so HTML never nests forms). #}
+{% if show_uv_card %}
+<section class="uv-card" id="unified-verify-card" aria-label="Unified reading verification">
+{% for item in vplan.fields if item.suggestion %}
+<div class="uv-suggest-bar">
+<div class="uv-suggest-info">
+<small>{{item.label}} &middot; {{item.suggestion.hint}}</small>
+<div class="uv-suggest-code mono">
+<span>{{item.value}}</span> &rarr; <strong>{% for ch in item.suggestion.value %}{% if loop.index0 in item.suggestion.diff_positions %}<span class="diff-char">{{ch}}</span>{% else %}{{ch}}{% endif %}{% endfor %}</strong>
+</div>
+</div>
+<form method="post" action="/claims/{{r.id}}/verify-fields">{{hidden(r)}}
+<input type="hidden" name="verify_keys" value="{{item.key}}">
+<input type="hidden" name="mode__{{item.key}}" value="edit">
+<input type="hidden" name="checked__{{item.key}}" value="1">
+<input type="hidden" name="page__{{item.key}}" value="{{item.page}}">
+<input type="hidden" name="value__{{item.key}}" value="{{item.suggestion.value}}">
+<input type="hidden" name="reason__{{item.key}}" value="Corrected OCR typo against PDF and PO {{item.label}}">
+<button type="submit" class="sv-btn-forest">Use {{item.suggestion.value}} &amp; Recheck</button>
+</form>
+</div>
+{% endfor %}
+<form id="unified-verify" method="post" action="/claims/{{r.id}}/verify-fields">{{hidden(r)}}
+<div class="uv-head">
+<strong>Verify {{vplan.fields|length}} reading{{'' if vplan.fields|length==1 else 's'}}</strong>
+<small>Confirm unchanged &middot; Edit requires a reason</small>
+</div>
+<div class="scroll">
+<table class="uv-table">
+<thead><tr><th>Field</th><th>Extracted value</th><th>Source</th><th>Decision</th></tr></thead>
+<tbody>
+{% for item in vplan.fields %}
+<tr class="uv-row" data-uv-row="{{item.key}}">
+<td>
+<input type="hidden" name="verify_keys" value="{{item.key}}">
+<input type="hidden" name="mode__{{item.key}}" value="{{'edit' if item.missing else 'confirm'}}" data-uv-mode="{{item.key}}">
+<input type="hidden" name="page__{{item.key}}" value="{{item.page}}">
+<button type="button" class="link uv-field-btn" data-locate="{{item.key}}" title="Highlight on PDF">{{item.label}}</button>
+</td>
+<td class="mono uv-val-cell">
+{% if item.missing %}<span class="uv-missing">Missing</span>{% else %}<span class="uv-current">{{item.value}}</span>{% endif %}
+</td>
+<td><button type="button" class="link mono uv-page-btn" data-locate="{{item.key}}">Page {{item.page}}</button></td>
+<td class="uv-decision-cell">
+<label class="uv-check-lbl"><input type="checkbox" name="checked__{{item.key}}" value="1" data-uv-check="{{item.key}}" {{'checked' if item.missing else ''}}><span>{{'Enter value' if item.missing else 'Confirm'}}</span></label>
+{% if not item.missing %}<button type="button" class="link uv-edit-toggle" data-uv-edit="{{item.key}}" aria-expanded="false">Edit</button>{% endif %}
+</td>
+</tr>
+<tr class="uv-edit-row" data-uv-edit-row="{{item.key}}" {% if not item.missing %}hidden{% endif %}>
+<td colspan="4">
+<div class="uv-edit-grid">
+<label>Printed value<input type="text" name="value__{{item.key}}" class="mono" value="{{item.value}}" placeholder="{{item.placeholder}}" {{'required' if item.missing else ''}} data-uv-value="{{item.key}}"></label>
+<label>Reason for correction<input type="text" name="reason__{{item.key}}" placeholder="Why this differs from the PDF" {{'required' if item.missing else ''}} data-uv-reason="{{item.key}}"></label>
+</div>
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+<div class="uv-actions">
+<button type="submit" class="primary" id="uv-submit" data-uv-submit>{{'Confirm & save readings' if vplan.fields|selectattr('missing')|list else 'Select readings to confirm'}}</button>
+<button type="button" class="quiet-reject" data-open="reject">Reject</button>
+</div>
+</form>
+</section>
+{% endif %}
+{# Inline Multi-Identifier Smart Verdict Card: primary action placed immediately beneath 2-row summary (above 768px fold). #}
+{% if show_sv_card %}
 {% set sv_field=vm.exact_unverified_field if vm.has_exact_unverified else 'identity' %}
 {% set default_email_msg='Hello ' ~ (e.supplier.value or 'there') ~ ', regarding invoice ' ~ title ~ ': the supplier identifier printed on the invoice (' ~ (e.supplier.value or 'unknown name') ~ ' / ' ~ (e.identity.value or 'missing GSTIN') ~ ') does not match or could not be clearly verified against our company records. Please confirm your legal name and GSTIN or send a clear corrected invoice.' %}
 <section class="sv-verdict-card is-{{vm.state}}" id="supplier-verdict-card" data-sv-state="{{vm.state}}" {% if vm.state=='exact_unverified' %}data-auto-locate="{{sv_field}}"{% endif %} aria-label="Supplier verification verdict">
@@ -162,11 +346,10 @@
 {% if vm.state in ('exact_unverified','mismatch','suspended','potential_suspension','ambiguous','insufficient_evidence') %}<button type="button" class="sv-locate-btn" data-locate="{{sv_field}}" title="Highlight printed identifier on PDF">{{icon('scan-line',13)}} Highlight on PDF</button>{% endif %}
 </div>
 <div class="sv-verdict-body">
-{# 4-Control Independent Status Strip (reuses rules.py checks directly; zero numeric auto-rejection). #}
-<div class="sv-controls-strip" aria-label="Independent verification controls">
-{% for ctrl in vm.controls %}
-<span class="sv-ctrl-pill is-{{ctrl.status}}" title="{{ctrl.detail}}"><span class="sv-id-dot is-{{'ok' if ctrl.status=='ok' else ('bad' if ctrl.status=='fail' else 'warn')}}" aria-hidden="true"></span>{{ctrl.label}}</span>
-{% endfor %}
+{# Compact 1-line verdict title keeping required labels visible above the fold without the tall .review-proof box. #}
+<div class="sv-head-sub">
+<b>{% if vm.state=='suspended' %}Suspended Vendor &mdash; KYC Hold{% elif vm.state=='potential_suspension' %}Potential suspension warning{% elif vm.state=='pending_onboarding' %}Vendor onboarding pending approval{% elif vm.state=='insufficient_evidence' %}Insufficient supplier evidence{% elif vm.state=='ambiguous' %}Multiple matching vendors found{% elif vm.state=='exact_unverified' %}Confirm supplier identifier on PDF{% elif vm.state=='mismatch' %}Supplier identifier mismatch{% else %}Supplier not in Vendor Master{% endif %}</b>
+{% if vplan and vm.state=='exact_unverified' %}<small class="sv-sub-note">{{vplan.subtitle}}</small>{% endif %}
 </div>
 {% if vm.state in ('suspended','potential_suspension') %}
 <div class="sv-stop-summary">
@@ -180,6 +363,19 @@
 <div class="sv-match-basis">
 <small>Matched on</small>
 <span>{{vm.suspended_match_signals|join(' · ')}}</span>
+</div>
+{# Keep primary KYC actions directly beneath the match summary (above 768px fold). #}
+<div class="sv-action-row">
+<button type="button" class="sv-btn-danger" data-open="reject" data-reject-reason="{{'Vendor is suspended in Vendor Register (KYC hold)' if vm.state=='suspended' else 'Unresolved potential suspended-vendor match'}}">{{'Reject (Suspended Vendor)' if vm.state=='suspended' else 'Reject'}}</button>
+<form method="post" action="/claims/{{r.id}}/escalate-suspended">{{hidden(r)}}
+<button class="secondary" type="submit">Escalate to Procurement</button>
+</form>
+</div>
+<details class="sv-details"><summary>Verification &amp; control details</summary>
+<div class="sv-controls-strip" aria-label="Independent verification controls">
+{% for ctrl in vm.controls %}
+<span class="sv-ctrl-pill is-{{ctrl.status}}" title="{{ctrl.detail}}"><span class="sv-id-dot is-{{'ok' if ctrl.status=='ok' else ('bad' if ctrl.status=='fail' else 'warn')}}" aria-hidden="true"></span>{{ctrl.label}}</span>
+{% endfor %}
 </div>
 {% if vm.suspended_scan_unverified or vm.state=='potential_suspension' %}
 <p class="sv-note">{{'Weak or ambiguous match — do not assume this invoice belongs to the suspended vendor. Inspect the PDF or escalate to Procurement.' if vm.state=='potential_suspension' else 'Noisy/unverified scan — inspect the highlighted PDF or escalate to Procurement if this may be a misread before rejecting.'}}</p>
@@ -204,26 +400,28 @@
 </div>
 {% endif %}
 <p class="sv-note">Editing and supplier verification are disabled while suspension risk is unresolved.</p>
-<div class="sv-action-row">
-<button type="button" class="sv-btn-danger" data-open="reject" data-reject-reason="{{'Vendor is suspended in Vendor Register (KYC hold)' if vm.state=='suspended' else 'Unresolved potential suspended-vendor match'}}">{{'Reject (Suspended Vendor)' if vm.state=='suspended' else 'Reject'}}</button>
-<form method="post" action="/claims/{{r.id}}/escalate-suspended">{{hidden(r)}}
-<button class="secondary" type="submit">Escalate to Procurement</button>
-</form>
-</div>
+</details>
 {% elif vm.state=='pending_onboarding' %}
 <div class="sv-id-grid" aria-label="Pending onboarding request">
 <div class="sv-id-row"><span class="sv-id-label">Legal Name</span><span class="mono sv-id-val">{{vm.pending_request.legal_name}}</span><span class="sv-status-pill">Pending Approval</span></div>
 <div class="sv-id-row"><span class="sv-id-label">GSTIN / ID</span><span class="mono sv-id-val">{{vm.pending_request.identity_reference}}</span><span class="mono sv-id-meta">Requested {{vm.pending_request.requested_at[:10]}}</span></div>
 </div>
-<p class="sv-note">Stored separately from the authoritative Vendor Master. Import an updated Vendor Master workbook with this vendor marked <strong>approved</strong> to automatically recheck this invoice. AP cannot self-approve onboarding.</p>
 <div class="sv-action-row">
 <a class="primary sv-import-btn" href="/imports">Import Updated Vendor Master &rarr;</a>
 <button type="button" class="quiet-reject sv-inline-reject" data-open="reject" data-reject-reason="Vendor onboarding declined or not approved">Reject</button>
 </div>
+<details class="sv-details"><summary>Verification &amp; control details</summary>
+<div class="sv-controls-strip" aria-label="Independent verification controls">
+{% for ctrl in vm.controls %}
+<span class="sv-ctrl-pill is-{{ctrl.status}}" title="{{ctrl.detail}}"><span class="sv-id-dot is-{{'ok' if ctrl.status=='ok' else ('bad' if ctrl.status=='fail' else 'warn')}}" aria-hidden="true"></span>{{ctrl.label}}</span>
+{% endfor %}
+</div>
+<p class="sv-note">Stored separately from the authoritative Vendor Master. Import an updated Vendor Master workbook with this vendor marked <strong>approved</strong> to automatically recheck this invoice. AP cannot self-approve onboarding.</p>
+</details>
 {% elif vm.state=='exact_unverified' %}
 <div class="sv-id-grid" aria-label="Printed versus company records comparison">
 <div class="sv-id-head"><span>Identifier</span><span>Printed on Invoice</span><span>Company Records</span></div>
-{% for idr in vm.identifiers %}
+{% for idr in vm.identifiers[:2] %}
 <div class="sv-id-row">
 <span class="sv-id-label">{{idr.label}}</span>
 <span class="mono sv-id-val">{{idr.printed}}</span>
@@ -231,6 +429,45 @@
 </div>
 {% endfor %}
 </div>
+{% if supplier_page and actor=='AP executive' and vplan and vplan.non_supplier_fields %}
+{# Scenario 3: confirm eligible supplier pair AND extra uncertain readings together in ONE submission. #}
+<form class="sv-combo-form" method="post" action="/claims/{{r.id}}/verify-fields">{{hidden(r)}}
+<input type="hidden" name="confirm_supplier_pair" value="1">
+<table class="uv-table sv-combo-table">
+<tbody>
+{% for item in vplan.non_supplier_fields %}
+<tr class="uv-row">
+<td>
+<input type="hidden" name="verify_keys" value="{{item.key}}">
+<input type="hidden" name="mode__{{item.key}}" value="{{'edit' if item.missing else 'confirm'}}" data-uv-mode="{{item.key}}">
+<input type="hidden" name="page__{{item.key}}" value="{{item.page}}">
+<button type="button" class="link uv-field-btn" data-locate="{{item.key}}">{{item.label}}</button>
+</td>
+<td class="mono">{% if item.missing %}<span class="uv-missing">Missing</span>{% else %}{{item.value}}{% endif %}</td>
+<td><button type="button" class="link mono uv-page-btn" data-locate="{{item.key}}">Page {{item.page}}</button></td>
+<td class="uv-decision-cell">
+<label class="uv-check-lbl"><input type="checkbox" name="checked__{{item.key}}" value="1" data-uv-check="{{item.key}}" checked><span>{{'Enter' if item.missing else 'Confirm'}}</span></label>
+{% if not item.missing %}<button type="button" class="link uv-edit-toggle" data-uv-edit="{{item.key}}" aria-expanded="false">Edit</button>{% endif %}
+</td>
+</tr>
+<tr class="uv-edit-row" data-uv-edit-row="{{item.key}}" {% if not item.missing %}hidden{% endif %}>
+<td colspan="4">
+<div class="uv-edit-grid">
+<label>Printed value<input type="text" name="value__{{item.key}}" class="mono" value="{{item.value}}" placeholder="{{item.placeholder}}" {{'required' if item.missing else ''}} data-uv-value="{{item.key}}"></label>
+<label>Reason for correction<input type="text" name="reason__{{item.key}}" placeholder="Why this differs from the PDF" {{'required' if item.missing else ''}} data-uv-reason="{{item.key}}"></label>
+</div>
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+<div class="sv-action-row">
+<button class="sv-btn-forest" type="submit">Accept Supplier &amp; Confirm {{vplan.non_supplier_fields|length}} Reading{{'' if vplan.non_supplier_fields|length==1 else 's'}}</button>
+<button type="button" class="secondary" data-sv-toggle="sv-email-drawer" aria-expanded="false" aria-controls="sv-email-drawer">Can&rsquo;t verify &middot; Email Supplier</button>
+<button type="button" class="quiet-reject sv-inline-reject" data-open="reject">Reject</button>
+</div>
+</form>
+{% else %}
 <div class="sv-action-row">
 {% if supplier_page and actor=='AP executive' %}
 <form method="post" action="/claims/{{r.id}}/verify-supplier">{{hidden(r)}}
@@ -238,7 +475,27 @@
 </form>
 {% endif %}
 <button type="button" class="secondary" data-sv-toggle="sv-email-drawer" aria-expanded="false" aria-controls="sv-email-drawer">Can&rsquo;t verify &middot; Email Supplier</button>
+<button type="button" class="quiet-reject sv-inline-reject" data-open="reject">Reject</button>
 </div>
+{% endif %}
+<details class="sv-details"><summary>Verification &amp; control details</summary>
+<div class="sv-controls-strip" aria-label="Independent verification controls">
+{% for ctrl in vm.controls %}
+<span class="sv-ctrl-pill is-{{ctrl.status}}" title="{{ctrl.detail}}"><span class="sv-id-dot is-{{'ok' if ctrl.status=='ok' else ('bad' if ctrl.status=='fail' else 'warn')}}" aria-hidden="true"></span>{{ctrl.label}}</span>
+{% endfor %}
+</div>
+{% if vm.identifiers|length > 2 %}
+<div class="sv-id-grid">
+{% for idr in vm.identifiers[2:] %}
+<div class="sv-id-row">
+<span class="sv-id-label">{{idr.label}}</span>
+<span class="mono sv-id-val">{{idr.printed}}</span>
+<span class="mono sv-id-val"><span class="sv-id-dot is-{{idr.status}}" aria-hidden="true"></span>{{idr.register}}</span>
+</div>
+{% endfor %}
+</div>
+{% endif %}
+</details>
 {% elif vm.state=='ambiguous' %}
 <div class="sv-ambiguous-list" aria-label="Multiple matching vendors">
 {% for c in vm.ambiguous_candidates %}
@@ -250,21 +507,35 @@
 <button type="button" class="secondary" data-sv-toggle="sv-email-drawer" aria-expanded="false" aria-controls="sv-email-drawer">Email Supplier</button>
 <button type="button" class="quiet-reject sv-inline-reject" data-open="reject" data-reject-reason="Ambiguous supplier match across multiple registered vendors">Reject</button>
 </div>
+<details class="sv-details"><summary>Verification &amp; control details</summary>
+<div class="sv-controls-strip" aria-label="Independent verification controls">
+{% for ctrl in vm.controls %}
+<span class="sv-ctrl-pill is-{{ctrl.status}}" title="{{ctrl.detail}}"><span class="sv-id-dot is-{{'ok' if ctrl.status=='ok' else ('bad' if ctrl.status=='fail' else 'warn')}}" aria-hidden="true"></span>{{ctrl.label}}</span>
+{% endfor %}
+</div>
+</details>
 {% elif vm.state=='insufficient_evidence' %}
 <div class="sv-id-grid" aria-label="Missing or unreadable supplier identifier">
 <div class="sv-id-row"><span class="sv-id-label">Legal Name</span><span class="mono sv-id-val">{{vm.printed.name or 'Missing / unreadable'}}</span><span class="sv-status-pill">Unverified</span></div>
 <div class="sv-id-row"><span class="sv-id-label">GSTIN / ID</span><span class="mono sv-id-val">{{vm.printed.gstin or 'Missing / unreadable'}}</span><span class="sv-status-pill">Need evidence</span></div>
 </div>
-<p class="sv-note">Cannot determine whether this supplier is registered without a readable GSTIN/ID. Transcribe the printed value from the PDF or request a clearer copy.</p>
 <div class="sv-action-row">
 {% if actor=='AP executive' %}<button type="button" class="primary" data-sv-toggle="sv-ocr-fix-drawer" aria-expanded="false" aria-controls="sv-ocr-fix-drawer">Enter Printed Identifier</button>{% endif %}
 <button type="button" class="secondary" data-sv-toggle="sv-email-drawer" aria-expanded="false" aria-controls="sv-email-drawer">Email Supplier</button>
 <button type="button" class="quiet-reject sv-inline-reject" data-open="reject" data-reject-reason="Insufficient supplier evidence on scanned invoice">Reject</button>
 </div>
+<details class="sv-details"><summary>Verification &amp; control details</summary>
+<div class="sv-controls-strip" aria-label="Independent verification controls">
+{% for ctrl in vm.controls %}
+<span class="sv-ctrl-pill is-{{ctrl.status}}" title="{{ctrl.detail}}"><span class="sv-id-dot is-{{'ok' if ctrl.status=='ok' else ('bad' if ctrl.status=='fail' else 'warn')}}" aria-hidden="true"></span>{{ctrl.label}}</span>
+{% endfor %}
+</div>
+<p class="sv-note">Cannot determine whether this supplier is registered without a readable GSTIN/ID. Transcribe the printed value from the PDF or request a clearer copy.</p>
+</details>
 {% elif vm.state=='mismatch' %}
 <div class="sv-id-grid" aria-label="Multi-identifier mismatch comparison">
 <div class="sv-id-head"><span>Identifier</span><span>Printed on Invoice</span><span>Closest Register Match</span></div>
-{% for idr in vm.identifiers %}
+{% for idr in vm.identifiers[:2] %}
 <div class="sv-id-row">
 <span class="sv-id-label">{{idr.label}}</span>
 <span class="mono sv-id-val">{{idr.printed}}</span>
@@ -277,6 +548,24 @@
 <button type="button" class="secondary" data-sv-toggle="sv-email-drawer" aria-expanded="false" aria-controls="sv-email-drawer">Email Supplier to Verify</button>
 <button type="button" class="quiet-reject sv-inline-reject" data-open="reject" data-reject-reason="Supplier identifier mismatch with vendor register">Reject</button>
 </div>
+<details class="sv-details"><summary>Verification &amp; control details</summary>
+<div class="sv-controls-strip" aria-label="Independent verification controls">
+{% for ctrl in vm.controls %}
+<span class="sv-ctrl-pill is-{{ctrl.status}}" title="{{ctrl.detail}}"><span class="sv-id-dot is-{{'ok' if ctrl.status=='ok' else ('bad' if ctrl.status=='fail' else 'warn')}}" aria-hidden="true"></span>{{ctrl.label}}</span>
+{% endfor %}
+</div>
+{% if vm.identifiers|length > 2 %}
+<div class="sv-id-grid">
+{% for idr in vm.identifiers[2:] %}
+<div class="sv-id-row">
+<span class="sv-id-label">{{idr.label}}</span>
+<span class="mono sv-id-val">{{idr.printed}}</span>
+<span class="mono sv-id-val"><span class="sv-id-dot is-{{idr.status}}" aria-hidden="true"></span>{{idr.register}}</span>
+</div>
+{% endfor %}
+</div>
+{% endif %}
+</details>
 {% else %}
 <div class="sv-id-grid" aria-label="Extracted unknown supplier details">
 <div class="sv-id-row"><span class="sv-id-label">Legal Name</span><span class="mono sv-id-val">{{vm.printed.name or 'Missing'}}</span><span class="sv-status-pill">Not in register</span></div>
@@ -286,6 +575,13 @@
 {% if actor=='AP executive' %}<button type="button" class="primary" data-sv-toggle="sv-add-vendor-drawer" aria-expanded="false" aria-controls="sv-add-vendor-drawer">Request Onboarding</button>{% endif %}
 <button type="button" class="sv-btn-danger" data-open="reject" data-reject-reason="Supplier not registered in Vendor Master">Reject</button>
 </div>
+<details class="sv-details"><summary>Verification &amp; control details</summary>
+<div class="sv-controls-strip" aria-label="Independent verification controls">
+{% for ctrl in vm.controls %}
+<span class="sv-ctrl-pill is-{{ctrl.status}}" title="{{ctrl.detail}}"><span class="sv-id-dot is-{{'ok' if ctrl.status=='ok' else ('bad' if ctrl.status=='fail' else 'warn')}}" aria-hidden="true"></span>{{ctrl.label}}</span>
+{% endfor %}
+</div>
+</details>
 {% if actor=='AP executive' %}
 <div class="sv-drawer" id="sv-add-vendor-drawer" hidden>
 <form class="sv-correct-form" method="post" action="/claims/{{r.id}}/add-vendor">{{hidden(r)}}
@@ -362,7 +658,7 @@
 <div class="match-empty"><b>Three-way match pending</b><span>No linked purchase order or goods receipt</span></div>
 {% endif %}{% endif %}
 {% if r.duplicate_matches %}{% include 'duplicate.html' %}{% endif %}
-{% if active and not task.waiting and not r.requested and ((r.id in owned and (r.status!='Ready' or can_approve)) or (r.status=='Duplicate blocked' and actor=='AP executive')) %}
+{% if active and not task.waiting and not r.requested and not show_sv_card and not show_uv_card and not is_ocr_timeout and not is_unreadable_scan and ((r.id in owned and (r.status!='Ready' or can_approve)) or (r.status=='Duplicate blocked' and actor=='AP executive')) %}
 <details class="tolerance-info"><summary>Matching tolerances</summary>
 <p><b>Net price</b> &middot; Up to 2% per line, capped at &#8377;2,000 before GST.</p>
 <p><b>Quantity</b> &middot; Billed units must be covered by available order and receipt quantities.</p>
@@ -371,7 +667,7 @@
 {# When the inline 4-State Smart Verdict Card is active, switch the bar to static so it never overlaps lower card rows. #}
 <div class="actions choice-actions audit-lock-bar{{' is-static' if (is_suspended_verdict or (supplier_missing and vm is defined)) else ''}}">
 {% if r.status=='Needs review' %}<button class="secondary" disabled title="Resolve outstanding checks before approval">Accept</button>{% endif %}
-{% if r.status=='Ready' %}<button class="primary" data-open="approve">{{'Review competing claims' if r.competition else 'Accept'}}</button>
+{% if r.status=='Ready' %}<button class="primary" data-open="approve">{{'Review competing claims' if r.competition else 'Review approval · ' ~ cash(r.due_paise)}}</button>
 {% elif r.status=='Needs review' %}
 {% if source_missing %}<a class="primary" href="/imports">Open Data Import</a>
 <button class="secondary" data-verify-fields>Verify</button>
@@ -465,10 +761,11 @@
 <div hidden data-panel="4">{% if r.ocr_rows %}<div class="row pad"><h3>{{r.ocr_source}} · {{r.ocr_rows|length}} lines</h3><small>Click any row to highlight on PDF</small></div>{{ocr_table()}}{% elif r.verification_mode=='math_erp' %}<div class="pad"><p>Verified via Gemini Vision + Accounting Math &amp; ERP Cross-Check (no Tesseract OCR required).</p></div>{% else %}<div class="pad"><p>No OCR text was saved for this run.</p></div>{% endif %}</div></section></details>
 </details>
 {% if active and not task.waiting and not r.requested and ((r.id in owned and (r.status!='Ready' or can_approve)) or (r.status=='Duplicate blocked' and actor=='AP executive')) %}{% for op in ['reject','approve'] if op=='reject' or r.status=='Ready' %}<dialog id="{{op}}"><form method="post" class="stack" action="/claims/{{r.id}}/{{op}}">{{hidden(r)}}
+{% if op=='approve' %}<input type="hidden" name="return_filter" value=""><input type="hidden" name="next_action" value="">{% endif %}
 <div class="row"><h2>{{'Approve invoice' if op=='approve' else 'Reject invoice'}} · {{title}}</h2><button type="button" data-close aria-label="Close">{{icon('x')}}</button></div>
 {% if op=='approve' %}<p>{{e.supplier.value}} · {{amount(e.gross.value, cur)}}</p>{{balances()}}<b>Records approval only - no payment sent</b>
 {% if r.competition %}<label><input type="checkbox" name="ack" required> I reviewed all competing claims and their shortfalls.</label>{% endif %}{% else %}<p>Rejection leaves order and receipt balances unchanged.</p>{% endif %}
 {% if op=='reject' or r.competition %}<textarea name="reason" required placeholder="Record your reason" rows="3"></textarea>{% endif %}
 <div class="flex justify-end gap-3"><button class="secondary" type="button" data-close>Cancel</button>
-{% if op=='approve' %}<button type="button" class="primary" id="confirm">Confirm approval</button>{% else %}<button class="danger" type="submit">Confirm rejection</button>{% endif %}</div></form></dialog>{% endfor %}{% endif %}
+{% if op=='approve' %}{% if next_ready and not r.competition %}<button type="button" class="secondary" id="confirm">Confirm approval</button><button type="button" class="primary" data-confirm-next>Approve &amp; open next</button>{% else %}<button type="button" class="primary" id="confirm">Confirm approval</button>{% endif %}{% else %}<button class="danger" type="submit">Confirm rejection</button>{% endif %}</div></form></dialog>{% endfor %}{% endif %}
 {% endif %}</div></div></div>

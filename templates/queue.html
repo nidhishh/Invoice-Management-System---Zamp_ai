@@ -84,7 +84,7 @@
 <div class="why"><small>DO THIS FIRST</small>
 <h3>{{fields.get('supplier',{}).get('value') or 'Check supplier'}} <span>{{fields.get('invoice',{}).get('value') or first.name}}</span></h3>
 <b>{{job.summary if first.status!='Failed' else 'Reading failed'}}</b>
-<p>{{board.proof}}</p></div>
+<p>{{board.proof}}</p>{% if board.priority_reason %}<small>{{board.priority_reason}}</small>{% endif %}</div>
 <div class="ticket"><span>Invoice amount</span>
 <strong>{{amount(fields.gross.value,fields.currency.value) if fields and fields.gross.verified else 'Unknown'}}</strong>
 {% if job.bucket=='Ready' and routes[first.id]==actor and not first.competition %}
@@ -94,7 +94,7 @@
 <table id="invoice-list"><thead><tr><th>Supplier / Invoice</th><th>Reason</th><th>Owner</th><th class="num">Amount</th><th>Age</th><th>Decision</th></tr></thead>
 <tbody>{% for a in runs %}{% set e=a.get('evidence',{}) %}{% set w=work[a.id] %}
 <tr class="run" data-id="{{a.id}}" data-post="{{a.decision.key if a.status=='Approved' and a.decision else ''}}" data-status="{{a.status}}" data-bucket="{{w.bucket}}" data-mine="{{1 if w.mine else 0}}" data-waiting="{{'yes' if w.waiting else 'no'}}" data-url="/runs/{{a.id}}" {% if not w.mine and a.status!='Processing' %}hidden{% endif %}>
-<td><a class="link" href="/runs/{{a.id}}">{{e.get('supplier',{}).get('value') or (a.get('mail') or {}).get('sender') or 'Unknown supplier'}}</a><small>{{e.invoice.value if e and e.invoice.value else a.name}}{% if (a.get('mail') or {}).get('sender') %} <span class="gmail-source-tag" title="Ingested from Gmail: {{a.mail.sender}}">Gmail</span>{% endif %}</small></td>
+<td><a class="link" href="/runs/{{a.id}}">{{e.get('supplier',{}).get('value') or (a.get('mail') or {}).get('sender') or 'Unknown supplier'}}</a><small>{{e.invoice.value if e and e.invoice.value else a.name}}{% if (a.get('mail') or {}).get('sender') %} <span class="gmail-source-tag" title="Ingested from Gmail: {{a.mail.sender}}">Gmail</span>{% endif %}{% if w.unread_replies %} <span class="reply-pill {{'is-alert' if w.latest_reply and w.latest_reply.security_warning else ''}}" title="New plain-text email reply awaiting review">{{'Bank alert' if w.latest_reply and w.latest_reply.security_warning else 'New reply'}}</span>{% endif %}</small></td>
 <td>{{w.summary}}{% if w.excess and a.status=='Needs review' %}<br><span class="variance-chip">+{{cash(w.excess)}} over PO</span>{% endif %}</td>
 <td>{{w.owner}}</td>
 <td class="num">{{amount(e.gross.value,e.currency.value) if e and e.gross.verified else 'Unknown'}}</td>
@@ -110,7 +110,7 @@
 {% for a in runs if work[a.id].waiting %}
 {% set info=work[a.id].wait %}{% set e=a.get('evidence',{}) %}
 <tr class="waiting-row" data-due="{{info.due}}" data-url="/runs/{{a.id}}#more">
-<td><a class="link" href="/runs/{{a.id}}#more">{{e.get('invoice',{}).get('value') or a.name}}</a><small>{{e.get('supplier',{}).get('value')}}</small></td>
+<td><a class="link" href="/runs/{{a.id}}#more">{{e.get('invoice',{}).get('value') or a.name}}</a><small>{{e.get('supplier',{}).get('value')}}{% if work[a.id].unread_replies %} <span class="reply-pill {{'is-alert' if work[a.id].latest_reply and work[a.id].latest_reply.security_warning else ''}}">{{'Bank alert' if work[a.id].latest_reply and work[a.id].latest_reply.security_warning else 'New reply'}}</span>{% endif %}</small></td>
 <td>{{info.who}}<small>{{info.channel}}</small></td>
 <td class="request-text"><button type="button" class="request-toggle" aria-expanded="false">{{info.message}}</button></td>
 <td>{% if info.when %}<time datetime="{{info.when}}">{{info.when_ist}}</time>{% else %}—{% endif %}</td>

@@ -122,16 +122,27 @@ def allowed_rounding(amount,expected):
 def within(delta, expected):
     return abs(delta)<=200000 and abs(delta)*100<=expected*2
 
-def history(rows,vendor,positive,now):
+def history(rows,vendor,positive,now,*,evidence=None):
     claims={}
     for a in rows:
         if a['vendor_id']!=vendor: continue
         ts=datetime.fromisoformat(a['approved_at'])
         if not ts.tzinfo: ts=ts.replace(tzinfo=timezone.utc)
-        claims.setdefault(a['claim_id'],[ts,0])[1]+=money(a['positive_variance'])
-    recent=sorted(claims.values(),reverse=True)
-    return (sum(x>0 for _,x in recent[:4])+int(positive>0),
-            positive+sum(x for t,x in recent if now-t<=timedelta(days=30)))
+        claims.setdefault(a['claim_id'],[ts,0,a])[1]+=money(a['positive_variance'])
+    recent=sorted(claims.values(),key=lambda c:(c[0],c[1]),reverse=True)
+    count=int(positive>0)
+    amount=positive
+    for index,(ts,value,row) in enumerate(recent):
+        in_month=now-ts<=timedelta(days=30)
+        if index<4 and value>0:
+            count+=1
+        if in_month:
+            amount+=value
+        if evidence is not None and (index<4 or (in_month and value>0)):
+            evidence.append(dict(invoice=row.get('invoice_number') or row['claim_id'],
+                                 status='Rejected' if row.get('rejected') else 'Approved',
+                                 excess=cash(value),last_five=index<4,month=in_month))
+    return count,amount
 
 def rejected_history(state, prior, current):
     # One verified exposure per claim and supplier invoice, even after resubmission.
@@ -146,7 +157,8 @@ def rejected_history(state, prior, current):
         claimed.add(old['claim'])
         known.add(identity)
         yield dict(vendor_id=old['vendor'],claim_id=old['claim'],approved_at=old['decision']['time'],
-                   positive_variance=old['verified_overcharge'])
+                   positive_variance=old['verified_overcharge'],rejected=True,
+                   invoice_number=old['evidence']['invoice']['value'])
 
 def review(state,r,now,advance=None):
     data=state['data']
@@ -453,7 +465,13 @@ def review(state,r,now,advance=None):
     # Rejection cannot turn a reading error, ambiguous match or duplicate into vendor history.
     reliable=all(c['ok'] or c['name'].endswith('Net price') or c['name'].startswith(('Order ','Receipt ','Value ')) for c in checks)
     r['verified_overcharge']=str(D(positive)/100) if reliable and positive and not copies and len(alloc)==r['count'] else None
-    count,amount=history(prior+list(rejected_history(state,prior,r)),vid,positive,now)
+    evidence=[]
+    count,amount=history(prior+list(rejected_history(state,prior,r)),vid,positive,now,evidence=evidence)
+    r.pop('variance_proof',None)
+    variance_ok=count<3 and amount<500000
+    if not variance_ok and vid and len(alloc)==r['count'] and not copies:
+        r['variance_proof']=dict(count=count,total=cash(amount),current=cash(positive),
+                                 rows=evidence,count_hit=count>=3,amount_hit=amount>=500000)
     # Freeze the exact source rows with each decision so later imports cannot rewrite the evidence.
     linked={key(p) for group in matches.values() for p,h in group}
     for row in comparison:
@@ -462,7 +480,7 @@ def review(state,r,now,advance=None):
                       receipts=[dict(h,free=str(rec[receipt(h)])) for h in data['Receipts'] if key(h) in linked],
                       history=[a for a in prior if key(a) in linked])
     r['comparison']=comparison
-    check('Supplier variance',count<3 and amount<500000 if vid and len(alloc)==r['count'] and not copies else None,
+    check('Supplier variance',variance_ok if vid and len(alloc)==r['count'] and not copies else None,
           f"{count} positive claims in last five · {cash(amount)} in 30 days · review at 3 claims or ₹5,000")
     r['ambiguous_links']=ambiguities
     r['vendor_status']=vendor['status'].lower() if vendor else ''
@@ -571,9 +589,72 @@ def internal_issue(r):
     return open_record_question(r,bad)
 
 
+def receipt_gap(r):
+    """Monitor only a single known short receipt with no other open controls."""
+    follow=r.get('followup') or {}
+    if (r.get('status')!='Needs review' or r.get('requested') or r.get('child')
+            or r.get('competition') or r.get('control_hold') or r.get('duplicate_matches')
+            or (follow and not (follow.get('automatic') and follow.get('state')=='draft'))):
+        return None
+    failed=[c['name'] for c in r.get('checks',[]) if not c.get('ok')]
+    if len(failed)!=1 or not failed[0].startswith('Receipt '):
+        return None
+    usage=r.get('usage',{}).get(failed[0])
+    if not usage or D(usage['requested'])<=D(usage['available']):
+        return None
+    gap=dict(usage,label=failed[0],missing=str(D(usage['requested'])-D(usage['available'])))
+    receipts=r.get('records',{}).get('receipts',[])
+    linked=[h for h in receipts if 'Receipt '+' / '.join(receipt(h))==failed[0]]
+    if len(linked)==1:
+        source=linked[0]
+        peers=[h for h in receipts if key(h)==key(source) and receipt(h)!=receipt(source)]
+        # Only value a shortage if every billed unit on this receipt costs the same.
+        lines=[a for a in r.get('alloc',[]) if receipt(a)==receipt(source)]
+        if lines and sum(D(a['qty']) for a in lines)==D(usage['requested']):
+            net=sum(D(a['net']) for a in lines)
+            if all(D(a['net'])*D(usage['requested'])==net*D(a['qty']) for a in lines):
+                gap['exposure']=money((net*D(gap['missing'])/D(usage['requested'])).quantize(D('0.01')))
+        gap['prior']=[dict(invoice=a['invoice_number'],qty=a['qty'])
+                      for a in r['records'].get('history',[]) if receipt(a)==receipt(source)]
+        gap.update(received=source['counted_qty'],used=str(D(source['counted_qty'])-D(source['free'])),
+                   po=source['po_id'],line=source['line_id'],
+                   alternatives=[dict(ref=' / '.join(receipt(h)),qty=h['free'],unit=h['unit']) for h in peers])
+    return gap
+
+
 def update_assignment(r,now):
     issue=internal_issue(r)
+    if r['status']!='Ready' or r.get('competition'):
+        r.pop('receipt_resolution',None)
+    watch=r.get('receipt_watch')
+    if watch:
+        gap=receipt_gap(r)
+        expired=now>=datetime.fromisoformat(watch['next_check'])
+        if expired or not gap or gap['label']!=watch['label'] or not issue or issue[1]!='Receiving':
+            r.pop('receipt_watch')
+            if r['status']=='Ready' and not r.get('competition') and watch.get('baseline'):
+                before=watch['baseline']
+                after=r.get('usage',{}).get(watch['label'])
+                if (after and after['unit']==before['unit'] and after['requested']==before['requested']
+                        and D(after['available'])>=D(after['requested'])):
+                    r['receipt_resolution']=dict(label=watch['label'],previous=before['available'],
+                        available=after['available'],requested=after['requested'],unit=after['unit'])
+            reason=('Receipt confirmed. All invoice checks passed.' if r['status']=='Ready' and not r.get('competition')
+                    else 'Receipt follow-up due. Review the outstanding quantity.' if expired and gap
+                    else 'Receipt monitoring stopped. Review the updated evidence.')
+            r.setdefault('events',[]).append([now.isoformat(),watch['label']+' · '+reason])
+        else:
+            watch['message']=f"{gap['label']}: {gap['available']} of {gap['requested']} {gap['unit']} available. Waiting for {gap['missing']} more."
     task=dict(action=issue[0],target=issue[1],reason=issue[2]) if issue else None
+    if task and task['target']=='Receiving':
+        gap=receipt_gap(r)
+        if gap and gap.get('po'):
+            alternatives=', '.join(a['ref'] for a in gap['alternatives'] if D(a['qty'])>0)
+            request=(f"Please confirm whether another receipt ({alternatives}) covers the remaining units."
+                     if alternatives else "Please confirm delivery and update the receipt if the goods arrived.")
+            task['reason']=(f"{gap['po']} line {gap['line']}, {gap['label']}. "
+                            f"{gap['requested']} {gap['unit']} billed, {gap['available']} available. "
+                            f"Short by {gap['missing']} {gap['unit']}. {request}")
     previous=r.get('internal_assignment')
     # Only replace our own unsent draft. A manual edit, response or dispatch
     # belongs to the correspondence workflow and must survive a refresh.

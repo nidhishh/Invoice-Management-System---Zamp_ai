@@ -55,12 +55,25 @@ def summary(runs, work):
         task = work[r['id']]
         return (not task['excess'], task['bucket'] == 'Ready', -task['excess'], r['events'][0][0])
 
-    first = min((r for r in runs if work[r['id']]['mine'] and not work[r['id']]['waiting']),
-                key=priority, default=None)
+    open_items=[r for r in runs if work[r['id']]['mine'] and not work[r['id']]['waiting']]
+    first = min(open_items, key=priority, default=None)
+    priority_reason=''
     proof = ''
     if first:
         task = work[first['id']]
+        if len(open_items)>1:
+            if task['excess']:
+                priority_reason='Largest flagged price difference among your open invoices.'
+            elif task['bucket']=='Ready':
+                priority_reason='Oldest invoice ready for your approval.'
+            else:
+                priority_reason='Oldest unresolved exception in your queue.'
         proof = task['why'] if task['bucket'] != 'Ready' else 'Supplier, receipts and prices passed the checks. Confirm before recording approval.'
+        if task.get('gap'):
+            gap=task['gap']
+            proof=f"Receiving needs to confirm {gap['missing']} {gap['unit']} against {gap['label']}."
+            if 'exposure' in gap:
+                proof+=f" {rupees(gap['exposure'])} before GST is unsupported."
         if task['action'] == 'Configure approval authority':
             proof = 'Check this workspace approval limit and manager access before deciding.'
         elif first['status'] == 'Failed':
@@ -73,6 +86,7 @@ def summary(runs, work):
         if first.get('competition'):
             proof += ' Compare the other claims before deciding.'
     return dict(metrics=metrics, first=first, proof=proof,
+                priority_reason=priority_reason,
                 cash_protected=rupees(protected_paise) if protected_paise else None,
                 cash_protected_paise=protected_paise, exposure=exposure)
 

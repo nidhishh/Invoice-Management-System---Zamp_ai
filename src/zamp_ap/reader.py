@@ -92,6 +92,13 @@ labels={'supplier id':'identity','buyer id':'buyer','invoice no':'invoice','docu
 totals={'subtotal':'net','taxable value':'net','tax (18%)':'tax','igst (18%)':'tax',
         'invoice total':'gross','total due':'gross'}
 
+def invoice_label(text):
+    key=' '.join(text.casefold().split()).rstrip('.')
+    return {'invoice number':'invoice no','invoice #':'invoice no',
+            'inv. no':'invoice no','inv no':'invoice no',
+            'tax invoice no':'invoice no'}.get(key,key)
+
+
 def digital_table(doc):
     """Parse complete, labelled GST tables from PDF text independently of word boxes."""
     head,lines,other={},[],[]
@@ -107,7 +114,8 @@ def digital_table(doc):
             else: head.setdefault(k,(value,page,text))
         for i,text in enumerate(rows[:header]):
             key,sep,value=text.partition(':')
-            if sep and key.casefold() in labels: remember(labels[key.casefold()],value.strip(),text)
+            key=invoice_label(key)
+            if sep and key in labels: remember(labels[key],value.strip(),text)
             if re.search(r'\b(?:Ltd|Limited|LLP)\.?$',text,re.I) and not any(
                     x.casefold().startswith(('supplier gstin','buyer')) for x in rows[:i]):
                 remember('supplier',text,text)
@@ -123,7 +131,7 @@ def digital_table(doc):
                 lines.append({k:(v,page,text) for k,v in zip(
                     'code description po receipt unit qty rate basis percent gross'.split(),values)})
                 continue
-            total=re.fullmatch(r'(Taxable Value|Subtotal|Invoice Total|Total Tax)\s+([\d,.]+)',text,re.I)
+            total=re.fullmatch(r'(Taxable Value|Subtotal|Invoice Total|Total Tax)\s*:?\s*(?:INR|Rs\.?|₹)?\s*([\d,.]+)',text,re.I)
             if total:
                 remember({'invoice total':'gross','total tax':'tax'}.get(total[1].lower(),'net'),total[2],text)
             elif re.search(r'\b(?:[CSI]GST|UTGST|round[\s-]*off|advance|discount|freight|surcharge|fee|handling|adjustment)\b',text,re.I):
@@ -151,9 +159,14 @@ def local(doc):
                 other.append('Image-only page. Enable Gemini or install Tesseract for scans.')
             continue
         for j,s in enumerate(cells):
-            name,_,value=s.partition(':')
-            if name.lower() in labels:
-                head[labels[name.lower()]]=(value.strip(),i,s)
+            name,sep,value=s.partition(':')
+            name=invoice_label(name)
+            if sep and name in labels:
+                key=labels[name]
+                if key in head and head[key][0]!=value.strip():
+                    other.append(f'Conflicting {key} on page {i}')
+                else:
+                    head.setdefault(key,(value.strip(),i,s))
             elif s.lower() in totals and j+1<len(cells):
                 head[totals[s.lower()]]=(cells[j+1],i,s+' '+cells[j+1])
             elif re.search(r'\b(Ltd|LLP|Limited)$',s) and j+1<len(cells) and cells[j+1].startswith('Supplier ID:'):
@@ -772,31 +785,55 @@ def scan_ocr_pages(raw,count,deadline=None):
     import csv
     from PIL import Image
     tess=find_tesseract()
-    if not tess: return dict(rows=[],clean_pages={})
+    if not tess: return dict(rows=[],clean_pages={},quads={},timed_out=False)
     rows=[]
     clean_pages={}
     quads={}
+    timed_out=False
+
+    def _run_tsv(png_bytes,timeout_s):
+        out=subprocess.run([tess,'stdin','stdout','--psm','6','tsv'],input=png_bytes,capture_output=True,
+                           timeout=timeout_s,check=True)
+        words=[]
+        w_img,h_img=Image.open(io.BytesIO(png_bytes)).size
+        for w in csv.DictReader(io.StringIO(out.stdout.decode(errors='replace')),delimiter='\t',quoting=csv.QUOTE_NONE):
+            txt=(w.get('text') or '').strip()
+            if txt:
+                x,y,a,b=[int(w[t]) for t in ('left','top','width','height')]
+                words.append((txt,[x/w_img,y/h_img,(x+a)/w_img,(y+b)/h_img]))
+        return words
+
     for idx in range(count):
-        left=(deadline-time.monotonic()) if deadline else 25
-        if left<=0.5: break
+        left=(deadline-time.monotonic()) if deadline else 45
+        if left<=0.5:
+            timed_out=True
+            break
         try:
+            # Keep proven 2.4x scale for full OCR accuracy; cap quad re-render at 2.4x (down from 2.8x) to save CPU on Render.
             img_bytes=render(raw,idx,scale=2.4,fmt='PNG')
             quad=_paper_corners(Image.open(io.BytesIO(img_bytes)).convert('L'))
             if quad:
-                img_bytes=render(raw,idx,scale=2.8,fmt='PNG')
+                img_bytes=render(raw,idx,scale=2.4,fmt='PNG')
                 quad=_paper_corners(Image.open(io.BytesIO(img_bytes)).convert('L'))
                 if quad: quads[idx+1]=quad
             clean,_angle=preprocess_scan(img_bytes,quad=quad)
+            try:
+                words=_run_tsv(clean,min(40,max(1.0,left)))
+            except subprocess.TimeoutExpired:
+                # Retry once at lighter 1.5x scale without quad warp before surfacing an explicit OCR timeout.
+                retry_left=(deadline-time.monotonic()) if deadline else 25
+                if retry_left<=1.0:
+                    timed_out=True
+                    continue
+                fast_bytes=render(raw,idx,scale=1.5,fmt='PNG')
+                clean,_angle=preprocess_scan(fast_bytes,quad=None)
+                quads.pop(idx+1,None)
+                try:
+                    words=_run_tsv(clean,min(25,max(1.0,retry_left)))
+                except subprocess.TimeoutExpired:
+                    timed_out=True
+                    continue
             clean_pages[idx+1]=clean
-            width,height=Image.open(io.BytesIO(clean)).size
-            out=subprocess.run([tess,'stdin','stdout','--psm','6','tsv'],input=clean,capture_output=True,
-                               timeout=min(18,max(0.5,left)),check=True)
-            words=[]
-            for w in csv.DictReader(io.StringIO(out.stdout.decode(errors='replace')),delimiter='\t',quoting=csv.QUOTE_NONE):
-                txt=(w.get('text') or '').strip()
-                if txt:
-                    x,y,a,b=[int(w[t]) for t in ('left','top','width','height')]
-                    words.append((txt,[x/width,y/height,(x+a)/width,(y+b)/height]))
             groups=[]
             for text,box in sorted(words,key=lambda w:mid(w[1],1)):
                 if not groups or abs(mid(box,1)-mid(groups[-1][0][1],1))>0.011:
@@ -807,7 +844,7 @@ def scan_ocr_pages(raw,count,deadline=None):
                 rows.append((idx+1,' '.join(t for t,_ in cells),cells))
         except (OSError,subprocess.SubprocessError,ValueError):
             continue
-    return dict(rows=rows,clean_pages=clean_pages,quads=quads)
+    return dict(rows=rows,clean_pages=clean_pages,quads=quads,timed_out=timed_out)
 
 def scan_anchor_text(raw,page=0,deadline=None):
     """Compatibility helper returning plain OCR text for a single scanned page."""

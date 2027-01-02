@@ -12,7 +12,7 @@ from jinja2 import Environment,FileSystemLoader,select_autoescape
 from zamp_ap.paths import ENV_FILE, SECRET_FILE, STATIC_DIR, SAMPLES_DIR, TEMPLATES_DIR
 from zamp_ap.storage import workspace,document,initialize,transaction,list_spaces
 from zamp_ap.procurement import imported,balances,D,key as po_key,receipt
-from zamp_ap.rules import refresh,cash,allowed_rounding
+from zamp_ap.rules import refresh,cash,allowed_rounding,routing_verified
 from zamp_ap import supplier, controls
 from zamp_ap import orders, review_ui, dashboard, agent, worker, release_checks, reader, pipeline, advances, intake, sources, mailbox_sync, sheet_agent
 import threading, time
@@ -178,7 +178,11 @@ def health():
     return {'status':'ok'}
 
 def queue_version(s):
-    changes=[(a['id'],a['status'],len(a.get('events',[])),bool(a.get('competition'))) for a in s['runs'].values()]
+    at=datetime.now(timezone.utc)
+    # Include unread Gmail reply counts so incoming replies and acknowledgements refresh live views immediately.
+    changes=[(a['id'],a['status'],len(a.get('events',[])),bool(a.get('competition')),
+              sum(1 for m in a.get('mail_replies',[]) if m.get('unread')),
+              bool(a.get('receipt_watch') and at>=datetime.fromisoformat(a['receipt_watch']['next_check']))) for a in s['runs'].values()]
     return digest(json.dumps([s['version'],s.get('sync_error'),s.get('mail_error'),changes]).encode())
 
 @app.get('/api/queue/status')
@@ -227,6 +231,7 @@ def view(request:Request,rid:str=''):
     for job in runs:
         route=routes[job['id']]
         item=work[job['id']]
+        item['gap']=worker.receipt_gap(job) if (job.get('internal_assignment') or {}).get('target')=='Receiving' else None
         case=job.get('case')
         if case and job['status']=='Needs review' and not item['waiting'] and not case.get('mode','').endswith('incomplete'):
             if case['context']==agent.context(s,job)[0]:
@@ -246,12 +251,24 @@ def view(request:Request,rid:str=''):
         if job['status']=='Failed' and job.get('next_retry_at'):
             item['summary']=f"Retrying automatically ({job.get('auto_retries',1)}/{MAX_AUTO_RETRIES})"
         if item['waiting']: item['summary']='Awaiting '+item['owner']
+        elif item['gap']:
+            gap=item['gap']
+            item['summary']=f"{gap['requested']} billed, {gap['available']} available. Wait for {gap['missing']} more or ask Receiving?"
+        elif item['bucket']=='Ready' and not job.get('competition'):
+            item['summary']='PO and receipt matched · No duplicate found'
         if item['excess'] and job['status']=='Needs review':
             item['summary']=cash(item['excess'])+' overcharge including GST'
             if item['waiting']: item['summary']+=' · Awaiting '+item['owner']
         if job.get('duplicate_matches'):
             item['summary']='Possible repeat bill'
         if job.get('competition'): item['summary']+=' · Claims exceed available balance'
+        # Surface unread plain-text Gmail replies immediately in My inbox without breaking Waiting tab membership.
+        replies=job.get('mail_replies') or []
+        unread=sum(1 for m in replies if m.get('unread'))
+        item['unread_replies']=unread
+        item['latest_reply']=replies[-1] if replies else None
+        if unread and job['status'] in ('Needs review','Ready'):
+            item['mine']=True
     at=datetime.now(timezone.utc)
     for job in runs:
         item=work[job['id']]
@@ -260,9 +277,13 @@ def view(request:Request,rid:str=''):
     owned={a['id'] for a in runs if work[a['id']]['mine']}
     runs.sort(key=lambda a:(a['id'] not in owned,work[a['id']]['bucket']!='Ready'))
     next_run=next((item for item in runs if item!=r and item['id'] in owned),None)
+    # Track eligible Ready invoices (no contention) for continuous individual approval from Dashboard or Review.
+    ready_queue_ids=[a['id'] for a in runs if work[a['id']]['bucket']=='Ready' and work[a['id']]['mine'] and routes[a['id']]==actor and not a.get('competition')]
+    next_ready=next((a for a in runs if a['id'] in ready_queue_ids and (not r or a['id']!=r['id'])),None)
     return HTMLResponse(env.get_template('desk.html').render(work=work,board=dashboard.summary(runs, work) if page=='queue' else None,human_only=worker.human_only(),policy=worker.policy(s),display_role=display_role,
         order_lines=orders.overview(s['data'],s['posted'],runs,po) if page=='balances' else None,
-        impact=worker.impact(runs,work),task=work[rid] if r else {},can_approve=r and routes[rid]==actor,routes=routes,owned=owned,actor=actor,next_run=next_run,changed=request.query_params.get('changed'),s=s,r=r,runs=runs,
+        impact=worker.impact(runs,work),task=work[rid] if r else {},can_approve=r and routes[rid]==actor,routes=routes,owned=owned,actor=actor,next_run=next_run,
+        ready_queue_ids=ready_queue_ids,next_ready=next_ready,changed=request.query_params.get('changed'),s=s,r=r,runs=runs,
         readiness=release_checks.evidence(s,sources.source_name(),bool(os.getenv('DATABASE_URL')),
             reader.find_tesseract(),gemini_enabled()) if page=='imports' and sid==sources.CENTRAL else {},
         queue_version=queue_version(s),central=sid==sources.CENTRAL,login=central_enabled(),
@@ -454,9 +475,13 @@ def process(sid,rid,attempt):
             single_reader=True
         # Extract AP-focused financial numbers when text-layer/OCR lines were captured.
         financials=reader.extract_financials(ocr_rows) if ocr_rows else {}
-        stage2_summary=f'{ocr_source} · {fields["count"]} rows' if verification_mode=='math_erp' else f'{ocr_source} · {len(ocr_rows)} lines'
+        # Flag explicit OCR timeouts when Tesseract returned zero rows so UI shows Retry instead of 20+ field errors.
+        ocr_timed_out=bool(scan_ocr and scan_ocr.get('timed_out') and not ocr_rows)
+        stage2_summary=('OCR timed out · retry reading' if ocr_timed_out
+                        else f'{ocr_source} · {fields["count"]} rows' if verification_mode=='math_erp'
+                        else f'{ocr_source} · {len(ocr_rows)} lines')
         stage(2,stage2_summary,**fields,ocr_rows=ocr_rows,ocr_source=ocr_source,single_reader=single_reader,
-              verification_mode=verification_mode,financials=financials)
+              verification_mode=verification_mode,financials=financials,ocr_timed_out=ocr_timed_out)
         if sid==sources.CENTRAL and sources.source_name(): sources.sync()
         with workspace(sid) as (s,_):
             source_guard(s,sid)
@@ -518,8 +543,8 @@ async def forms(request:Request):
     size=request.headers.get('content-length','')
     if not size.isdigit() or int(size)>12000000:
         raise HTTPException(413,"Upload limit is 12 MB")
-    # Allow up to 20 files so picking a messy company directory of Excel/CSV sheets works in one upload.
-    async with request.form(max_files=20,max_fields=24) as fields:
+    # Allow up to 20 files and 120 form fields so folder imports and multi-field unified verification work in one submit.
+    async with request.form(max_files=20,max_fields=120) as fields:
         yield fields
 
 @app.get('/google/callback')
@@ -762,6 +787,57 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             worker.follow(s,r,'dispatch',dict(to='Supplier',confirmed=True),False,require)
             r['requested']=now()
             r['events'].append([r['requested'],reviewer+' confirmed a supplier request was sent. Decision pending.'])
+        elif action=='monitor-receipt' and rid:
+            worker.monitor_receipt(r,reviewer,datetime.now(timezone.utc),require)
+        elif action=='stop-monitoring' and rid:
+            require(r.get('receipt_watch'),'This invoice is no longer being monitored.')
+            r.pop('receipt_watch')
+            r['events'].append([now(),reviewer+' returned the receipt shortage to AP for review'])
+        elif action=='ack-reply' and rid:
+            # Mark all unread plain-text Gmail replies on this invoice as reviewed by AP.
+            replies=r.get('mail_replies') or []
+            unread_items=[m for m in replies if m.get('unread')]
+            require(unread_items,'No unread replies to review.')
+            for m in unread_items:
+                m['unread']=False
+                m['reviewed_by']=reviewer
+                m['reviewed_at']=now()
+            r['events'].append([now(),f"{reviewer} reviewed {len(unread_items)} email reply(s)"])
+        elif action=='apply-reply-link' and rid:
+            # Apply a verified PO/GRN reference named in a vendor email reply ONLY after human click and live recheck.
+            require(r['status']=='Needs review' and not r.get('requested') and not r.get('child'),
+                    'Return this invoice to review before applying an order link.')
+            reply_id=f.get('reply_id','').strip()
+            entry=next((m for m in r.get('mail_replies',[]) if m.get('id')==reply_id),None)
+            require(entry and entry.get('suggested_link'),'No verified order suggestion is available for this reply.')
+            require(not entry.get('security_warning') and not entry.get('sender_mismatch'),
+                    'Verify sender identity and security alerts before applying a suggested link.')
+            require(routing_verified(r),'Verify invoice identity and reading checks before linking an order.')
+            link=entry['suggested_link']
+            po_bal,rec_bal=balances(s['data'],s['posted'])
+            po_key=(link['po'],link['order_line'])
+            rec_key=(link['receipt'],link['receipt_line'])
+            qty=D(str(link['qty']))
+            require(po_key in po_bal and rec_key in rec_bal and min(po_bal[po_key][0],rec_bal[rec_key])>=qty,
+                    'The referenced order or receipt no longer has enough available quantity.')
+            r.setdefault('links',{})[str(link['line'])]=dict(link,version=s['version'])
+            r['manual_only']=True
+            entry['applied_link']=True
+            entry['unread']=False
+            entry['reviewed_by']=reviewer
+            entry['reviewed_at']=now()
+            r['events'].append([now(),f"{reviewer} linked line {link['line']} to {link['po']} / {link['receipt']} from Gmail reply by {entry['sender'] or 'supplier'}"])
+            refresh(s)
+            if r['status']=='Needs review': background.add_task(investigate,sid,rid,stamp(r))
+        elif action=='sample-text-reply' and rid:
+            # Demo-only helper feeding a synthetic plain-text reply through the exact production intake.ingest() path.
+            require(sid!=sources.CENTRAL,'Demo only')
+            require(r['status'] in ('Needs review','Ready') and not r.get('child'),'Choose an open invoice.')
+            scenario=f.get('scenario','po').strip()
+            require(scenario in ('po','delivery','credit','bank'),'Select a valid reply scenario.')
+            raw_reply=intake.sample_text_reply(r,scenario)
+            thread_id=(r.get('mail') or {}).get('thread') or f'demo-thread-{rid[:8]}'
+            intake.ingest(sid,s,q,raw_reply,f'sample-reply-{uid()[:8]}',thread_id)
         elif action=='verify-supplier-email' and rid:
             # States 1 & 2 (and insufficient_evidence/ambiguous): use real Resend delivery via supplier.send_verification()
             # with retry-safe idempotency, or save an editable transparent draft when Resend is not configured.
@@ -892,14 +968,76 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             rid=intake.create(sid,s,q,name,raw,rid,r.get('mail') if rid else None)
             background.add_task(dispatch_process,sid,rid,1)
         elif action=='retry' and rid:
-            require(r['status']=='Failed','Only failed runs can retry')
-            # Manual retry resets auto-retry budget and runs immediately.
+            require(r['status']=='Failed' or (r['status']=='Needs review' and r.get('ocr_timed_out')),
+                    'Only failed or timed-out runs can retry')
+            # Manual retry resets auto-retry budget and timed-out flag and runs immediately.
             r.pop('reader_outage',None)
             r.pop('next_retry_at',None)
+            r.pop('ocr_timed_out',None)
             r['auto_retries']=0
             r.update(status='Processing',attempt=r['attempt']+1,stages=pipeline.start(),started=now())
             r['events'].append([now(),'Retry requested'])
             background.add_task(dispatch_process,sid,rid,r['attempt'])
+        elif action=='verify-fields' and rid:
+            # Unified single-submission verification: confirm unchanged readings without typing a reason,
+            # or edit incorrect/missing readings with a documented reason, creating ONE atomic revision.
+            require(r['status'] in ('Ready','Needs review') and not r.get('child') and not r.get('requested')
+                    and (r.get('followup') or {}).get('state')!='dispatched',
+                    'Return this invoice to review before verifying readings.')
+            require(r.get('vendor_status')!='suspended' and r.get('matched_vendor_status')!='suspended',
+                    'Suspended vendor invoices cannot be verified here.')
+            keys=[k for k in f.getlist('verify_keys') if k in r['evidence']]
+            confirm_pair=f.get('confirm_supplier_pair')=='1'
+            new=uid()
+            revision=copy.deepcopy(r)
+            revision.update(id=new,parent=rid,status='Needs review',manual_only=True)
+            revision.pop('followup',None)
+            revision.pop('round_verified',None)
+            revision.pop('links',None)
+            revision.pop('case',None)
+            confirmed_keys=[]
+            corrected_keys=[]
+            if confirm_pair:
+                sup_page=review_ui.supplier_confirmation_page(r,s['data']['Vendors'])
+                require(sup_page,'Supplier pair is no longer eligible for single confirmation.')
+                for sf in ('supplier','identity'):
+                    revision['evidence'][sf]['verified']=True
+                    confirmed_keys.append(sf)
+                sup_val=revision['evidence'].get('supplier',{}).get('value','')
+                id_val=revision['evidence'].get('identity',{}).get('value','')
+                revision['events'].append([now(),f"{reviewer} confirmed supplier {sup_val} ({id_val}) against PDF page {sup_page}"])
+            for k in keys:
+                if confirm_pair and k in ('supplier','identity'):
+                    continue
+                if not f.get(f'checked__{k}'):
+                    continue
+                mode=f.get(f'mode__{k}','confirm').strip()
+                raw_page=str(f.get(f'page__{k}','')).strip()
+                page=int(raw_page) if raw_page.isdigit() else 0
+                require(0<page<=r['pages'],f'Check source page for {review_ui.field_label(k)}.')
+                prior_field=r['evidence'][k]
+                orig_val=str(prior_field.get('value') or '').strip()
+                new_val=f.get(f'value__{k}','').strip()
+                field_reason=f.get(f'reason__{k}','').strip()
+                # Unchanged confirmation needs NO typed reason; edited or missing values REQUIRE a reason.
+                if mode=='confirm' and orig_val and (not new_val or new_val==orig_val):
+                    revision['evidence'][k]=dict(prior_field,verified=True,page=page)
+                    revision['events'].append([now(),f"{reviewer} confirmed {k} ({orig_val}) against PDF page {page}"])
+                    confirmed_keys.append(k)
+                else:
+                    require(0<len(new_val)<=256,f'Enter the printed value for {review_ui.field_label(k)}.')
+                    require(field_reason,f'Enter a correction reason for edited field {review_ui.field_label(k)}.')
+                    updated={p:prior_field[p] for p in ('amount_kind','line_taxes','tax_source') if p in prior_field}
+                    updated.update(value=new_val,verified=True,page=page,quote='Reviewer transcription',box=None)
+                    revision['evidence'][k]=updated
+                    revision['events'].append([now(),f"{reviewer} corrected {k} from {orig_val or 'missing'} to {new_val} on page {page} · {field_reason}"])
+                    corrected_keys.append(k)
+            require(confirmed_keys or corrected_keys,'Tick at least one reading to confirm or edit.')
+            r.update(status='Superseded',child=new)
+            s['runs'][new]=revision
+            rid=new
+            refresh(s)
+            if revision['status']=='Needs review': background.add_task(investigate,sid,rid,stamp(revision))
         elif action in ('corrections','verify-supplier') and rid:
             if action=='verify-supplier':
                 page=review_ui.supplier_confirmation_page(r,s['data']['Vendors'])
@@ -961,7 +1099,38 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             s.setdefault('interventions',[]).append(dict(run=rid,claim=s['runs'][rid]['claim'],actor=reviewer,action=action,time=now()))
         refresh(s)
         # Keep users on /imports after a procurement import so the Last Import Report bench is immediately visible.
-        url='/imports' if action=='imports' and not rid else ('/' if action=='approve' and f.get('origin')=='queue' else ('/runs/'+rid if rid else '/'))
+        allowed_filters={'Open','Ready','Exceptions','Waiting','History','Ready for ERP','All'}
+        ret_filter=f.get('return_filter','').strip()
+        if ret_filter not in allowed_filters: ret_filter=''
+        next_act=f.get('next_action','').strip()
+        if action=='imports' and not rid:
+            url='/imports'
+        elif action=='approve':
+            from urllib.parse import urlencode
+            # Check remaining eligible Ready invoices (individual human approval stays enforced).
+            rem_ready=[
+                a['id'] for a in s['runs'].values()
+                if a['status']=='Ready' and not a.get('competition')
+                and not a.get('requested') and (a.get('followup') or {}).get('state')!='dispatched'
+                and approval_route(a,sid==sources.CENTRAL,s)=='AP executive'
+            ]
+            if f.get('origin')=='queue':
+                qp={}
+                if ret_filter: qp['filter']=ret_filter
+                if next_act=='next':
+                    qp['next_approve' if rem_ready else 'all_approved']='1'
+                url='/'+(('?'+urlencode(qp)) if qp else '')
+            elif next_act=='next':
+                if rem_ready:
+                    url='/runs/'+rem_ready[0]
+                else:
+                    qp={'all_approved':'1'}
+                    if ret_filter: qp['filter']=ret_filter
+                    url='/?'+urlencode(qp)
+            else:
+                url='/runs/'+rid
+        else:
+            url='/runs/'+rid if rid else '/'
         s['requests'][key]=[sig,url]
         if action=='imports' and not rid and 'application/json' in request.headers.get('accept','').lower():
             rep=s.get('import_report') or {}

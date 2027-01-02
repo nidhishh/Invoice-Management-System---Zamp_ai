@@ -7,6 +7,25 @@
 {% for other in s.runs.values() if (other.status=='Rejected' or other.requested) and other.id!=r.id and not other.child and other.vendor==r.vendor %}<option value="{{other.id}}">{{other.evidence.invoice.value}} · {{other.name}}</option>{% endfor %}
 <option value="separate">Separate invoice</option></select></label><input name="reason" type="text" required placeholder="Evidence for your choice"><button class="secondary">Save and recheck</button></form>{% endif %}
 </section>{% endif %}
+{% if r.mail_replies %}<section class="card pad stack">
+<div class="row"><h3>Email replies ({{r.mail_replies|length}})</h3><small>Advisory context only</small></div>
+{% for m in r.mail_replies|reverse %}
+<div class="reply-corr-item {{'is-warning' if m.security_warning else ''}}">
+<div class="row"><b>{{m.sender or 'Unknown sender'}}</b><small class="mono">{{review_ui.format_ist(m.received_at)}}</small></div>
+<small>{{m.intent_label}}{% if m.sender_mismatch %} &middot; Different sender{% endif %}{% if m.match_basis %} &middot; Matched by {{m.match_basis|replace('_',' ')}}{% endif %}</small>
+<p>{{m.body}}</p>
+</div>
+{% endfor %}
+</section>{% endif %}
+{% if not central and r.status in ('Needs review','Ready') and not r.child %}<section class="card pad stack">
+<div class="row"><h3>Simulate plain-text supplier reply</h3><small>Demo workspace only</small></div>
+<form method="post" action="/claims/{{r.id}}/sample-text-reply" class="actions flex-wrap">{{hidden(r)}}
+<button class="secondary" type="submit" name="scenario" value="po">PO reference</button>
+<button class="secondary" type="submit" name="scenario" value="delivery">Delivery update</button>
+<button class="secondary" type="submit" name="scenario" value="credit">Credit note</button>
+<button class="secondary" type="submit" name="scenario" value="bank">Bank change alert</button>
+</form>
+</section>{% endif %}
 {% if r.requested and not r.child %}<section class="card pad"><h3>Waiting for supplier</h3><p>Correction requested {{r.requested[:16]|replace('T',' ')}} UTC. A replacement will be checked again.</p>{% if active %}<form method="post" action="/claims/{{r.id}}/resume">{{hidden(r)}}<button class="secondary">Resume review</button></form>{% endif %}</section>{% endif %}
 {% if draft and r.status=='Rejected' and not task.waiting and not r.child and not r.requested %}<section class="card pad stack"><div class="row"><h3>Vendor clarification</h3><small>Draft only · AP sends</small></div>
 <textarea id="vendor-draft" rows="7" aria-label="Vendor email draft">{{draft}}</textarea><button type="button" class="secondary" id="copy-draft">Copy draft</button>

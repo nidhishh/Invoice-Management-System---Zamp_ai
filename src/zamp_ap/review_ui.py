@@ -13,6 +13,19 @@ def invoice_date(value):
     return datetime.fromisoformat(iso).strftime('%d %b %Y') if iso else value
 
 
+def format_ist(iso_str):
+    """Format an ISO-8601 UTC timestamp into compact IST display time for email replies."""
+    if not iso_str:
+        return ''
+    try:
+        dt = datetime.fromisoformat(str(iso_str).replace('Z', '+00:00'))
+        if not dt.tzinfo:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(IST).strftime('%d %b, %I:%M %p IST')
+    except (ValueError, TypeError):
+        return ''
+
+
 # Human-readable labels for internal evidence keys shown inside the correction dropdown.
 _FIELD_LABELS = {
     'invoice': 'Invoice Number',
@@ -516,6 +529,163 @@ def amount_summary(run):
     return rows + [gross]
 
 
+def verification_plan(run, vendors, po_lines=None):
+    """Separate root-cause unverified reading fields from cascading downstream checks.
+
+    Also centralizes 1–3 char Buyer GSTIN typo detection against PO buyers and classifies
+    OCR timeouts / unreadable scans (4+ unverified scan fields) into one clean bucket.
+    """
+    evidence = run.get('evidence') or {}
+    checks = run.get('checks') or []
+    # Skip secondary "Line N basis" reading holds when line N already failed arithmetic math.
+    math_bad_lines = {
+        c['name'].split()[1] for c in checks
+        if not c.get('ok') and c['name'].startswith('Line ')
+        and (c['name'].endswith('Taxable value and GST') or c['name'].endswith('Extension'))
+    }
+    raw_keys = []
+    seen = set()
+    for check in checks:
+        name = str(check.get('name') or '')
+        if check.get('ok'):
+            continue
+        if name.startswith('Reading · '):
+            key = name.split()[-1]
+            if key not in evidence or key in seen:
+                continue
+            line, _, field = key.rpartition('.')
+            if line and field == 'basis' and line in math_bad_lines:
+                continue
+            seen.add(key)
+            raw_keys.append(key)
+        elif name == 'Invoice date' and check.get('ok') is False and 'date' in evidence and 'date' not in seen:
+            seen.add('date')
+            raw_keys.append('date')
+
+    # Keep a predictable human-friendly order: header identity/ref/totals first, then line fields.
+    header_order = ('supplier', 'identity', 'invoice', 'date', 'buyer', 'currency', 'net', 'tax', 'gross')
+    line_order = ('po', 'receipt', 'code', 'description', 'qty', 'unit', 'rate', 'percent', 'basis', 'gross')
+
+    def _sort_key(k):
+        if k in header_order:
+            return (0, 0, header_order.index(k), k)
+        line, sep, field = k.rpartition('.')
+        if sep and line.isdigit():
+            idx = line_order.index(field) if field in line_order else 99
+            return (1, int(line), idx, k)
+        return (2, 0, 99, k)
+
+    # Collect PO buyer IDs (preferring the matched supplier's POs) for centralized Buyer GSTIN typo matching.
+    buyer_pool = []
+    if po_lines:
+        vid = run.get('vendor') or ''
+        vendor_buyers = sorted({str(p.get('buyer_id') or '').strip() for p in po_lines if vid and p.get('vendor_id') == vid and p.get('buyer_id')})
+        buyer_pool = vendor_buyers or sorted({str(p.get('buyer_id') or '').strip() for p in po_lines if p.get('buyer_id')})
+
+    def _buyer_match(raw_val):
+        clean_b = re.sub(r'[^A-Z0-9]', '', raw_val.upper())
+        if not clean_b or not buyer_pool:
+            return None, False
+        scored = []
+        for cand in buyer_pool:
+            clean_c = re.sub(r'[^A-Z0-9]', '', cand.upper())
+            if not clean_c:
+                continue
+            dist = _edit_distance(clean_b, clean_c)
+            if dist == 0:
+                return None, True
+            if 1 <= dist <= 3:
+                diffs = (
+                    [idx for idx, (ca, cb) in enumerate(zip(clean_b, clean_c)) if ca != cb]
+                    if len(clean_b) == len(clean_c) else []
+                )
+                scored.append((dist, cand, diffs))
+        scored.sort(key=lambda x: x[0])
+        if len(scored) == 1 or (len(scored) > 1 and scored[0][0] < scored[1][0]):
+            dist, best, diffs = scored[0]
+            return dict(
+                value=best,
+                dist=dist,
+                diff_positions=diffs,
+                hint=f'{dist} character{"" if dist == 1 else "s"} differ{"" if dist != 1 else "s"} from PO buyer',
+            ), False
+        return None, False
+
+    ordered_keys = sorted(raw_keys, key=_sort_key)
+    fields = []
+    for k in ordered_keys:
+        f = evidence.get(k) or {}
+        raw_val = str(f.get('value') or '').strip()
+        raw_page = f.get('page')
+        page = int(raw_page) if str(raw_page or '').isdigit() and int(raw_page) > 0 else 1
+        suggestion, exact_match = _buyer_match(raw_val) if k == 'buyer' else (None, False)
+        fields.append(dict(
+            key=k,
+            label=field_label(k),
+            value=raw_val,
+            page=page,
+            has_box=bool(f.get('box')),
+            missing=not bool(raw_val),
+            placeholder='YYYY-MM-DD' if k == 'date' else ('excl or incl' if k.endswith('.basis') else 'Printed value'),
+            suggestion=suggestion,
+            exact_match=exact_match,
+        ))
+
+    # Detect whether an eligible approved supplier + GSTIN pair can be confirmed atomically alongside extra fields.
+    sup_page = supplier_confirmation_page(run, vendors) if vendors else None
+    non_supplier_fields = [item for item in fields if item['key'] not in ('supplier', 'identity')] if sup_page else list(fields)
+
+    # Count downstream automated checks that will re-run automatically once root readings are verified.
+    cascade_names = {
+        'Supplier', 'Buyer', 'Duplicate risk', 'Supplier variance',
+        'Invoice net', 'Invoice tax', 'Invoice gross', 'GST components',
+    }
+    cascade_suffixes = ('Order and receipt', 'Arithmetic', 'Extension', 'Price', 'Capacity')
+    cascading_count = 0
+    if fields:
+        for check in checks:
+            if check.get('ok'):
+                continue
+            cname = str(check.get('name') or '')
+            if cname in cascade_names or (cname.startswith('Line ') and cname.endswith(cascade_suffixes)):
+                cascading_count += 1
+
+    # Centralized blocker bucket: OCR timeout -> Unreadable scan (4+ fields) -> Inline 1–3 field fix.
+    if run.get('ocr_timed_out') and not run.get('ocr_rows'):
+        bucket = 'ocr_timeout'
+    elif len(fields) >= 4 and run.get('verification_mode') == 'math_erp':
+        bucket = 'unreadable_scan'
+    elif fields:
+        bucket = 'inline_fields'
+    else:
+        bucket = 'none'
+
+    root_count = ((1 if sup_page else 0) + len(non_supplier_fields)) if sup_page else len(fields)
+    if bucket == 'ocr_timeout':
+        headline = 'OCR timed out'
+        subtitle = 'Retry reading to verify the printed text.'
+    elif bucket == 'unreadable_scan':
+        headline = f'Scan unreadable · {len(fields)} fields unconfirmed'
+        subtitle = 'Request a clear PDF from the supplier or reject.'
+    elif root_count == 1:
+        headline = 'One verification required'
+        subtitle = 'Confirm or fix below to re-run automated checks.'
+    else:
+        headline = f'{root_count} verifications required'
+        subtitle = 'Confirm or edit below in one step.'
+
+    return dict(
+        bucket=bucket,
+        fields=fields,
+        non_supplier_fields=non_supplier_fields,
+        supplier_pair_page=sup_page,
+        cascading_count=cascading_count,
+        root_count=root_count,
+        headline=headline,
+        subtitle=subtitle,
+    )
+
+
 def reading_issues(run):
     labels = {'rate':'unit rate','basis':'tax basis','percent':'GST rate',
               'gross':'amount','qty':'quantity','identity':'supplier ID'}
@@ -541,7 +711,7 @@ def reading_issues(run):
 
 
 def diagnostic_issues(run):
-    """Build plain-English root-cause messages for Buyer GSTIN, line math, subtotal, and reading checks."""
+    """Build concise root-cause messages, suppressing false PO/GST errors caused by unverified inputs."""
     ev = run.get('evidence', {})
     checks = run.get('checks', [])
     items = []
@@ -550,8 +720,10 @@ def diagnostic_issues(run):
             continue
         name = c['name']
         if name == 'Buyer':
-            buyer_val = ev.get('buyer', {}).get('value') or 'missing'
-            items.append(f'Buyer GSTIN ({buyer_val}) did not match any purchase order for this supplier.')
+            # Do not claim Buyer GSTIN failed PO matching when the buyer reading itself is unverified.
+            if ev.get('buyer', {}).get('verified'):
+                buyer_val = ev.get('buyer', {}).get('value') or 'missing'
+                items.append(f'Buyer GSTIN ({buyer_val}) did not match any purchase order for this supplier.')
         elif name.startswith('Line ') and (name.endswith('Taxable value and GST') or name.endswith('Extension')):
             ln = name.split()[1]
             q = ev.get(f'{ln}.qty', {}).get('value') or '?'
@@ -564,12 +736,19 @@ def diagnostic_issues(run):
             label = 'Subtotal' if name == 'Invoice net' else 'Invoice total'
             items.append(f'{label} mismatch \u2014 {c["detail"]}.')
     for c in checks:
-        if c['name'] == 'GST components' and c.get('ok') is False and not any('mismatch' in x for x in items):
+        # Only report GST summary mismatch when net and total readings are both verified.
+        if (c['name'] == 'GST components' and c.get('ok') is False
+                and ev.get('net', {}).get('verified') and ev.get('gross', {}).get('verified')
+                and not any('mismatch' in x for x in items)):
             items.append(f'GST summary mismatch \u2014 {c["detail"]}.')
-    for issue in reading_issues(run):
-        # Honestly label unconfirmed model-read scan fields so reviewers know no independent proof matched.
-        suffix = ' (model-read, unconfirmed)' if run.get('verification_mode') == 'math_erp' else ''
-        items.append(f'Verify {issue.lower()} against the PDF{suffix}.')
+    issues = reading_issues(run)
+    if run.get('verification_mode') == 'math_erp' and len(issues) >= 4:
+        # Collapse widespread scan failures into one honest summary instead of 20+ repetitive bullets.
+        items.append(f'OCR could not verify {len(issues)} printed fields on this scan.')
+    else:
+        for issue in issues:
+            suffix = ' (model-read, unconfirmed)' if run.get('verification_mode') == 'math_erp' else ''
+            items.append(f'Verify {issue.lower()} against the PDF{suffix}.')
     return items
 
 
@@ -627,6 +806,8 @@ def timeline(run, runs=None):
                 text = f'{verb} {recipient}'
         elif message.startswith('Response from '):
             text = 'Reply recorded from ' + message.split(' / ')[0][14:]
+        elif message.startswith('Gmail reply from '):
+            text = message.split(' · ')[0] + ' · ' + (message.split(' · ')[1] if ' · ' in message else 'Email reply')
         elif message.startswith('Follow-up resolved') or ' resumed review after ' in message:
             text = 'Review resumed'
         elif message.startswith(('Approved by ', 'Rejected by ')):

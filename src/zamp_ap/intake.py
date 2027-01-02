@@ -63,6 +63,38 @@ def ingest(sid,s,q,raw,message_id,thread):
         if valid and not parts:
             follow['reply']='Reply received without a PDF. Review the email.'
             parent_run['events'].append([now(),follow['reply']])
+    # Route attachment-free plain-text emails through deterministic, fail-closed reply triage.
+    if not parts:
+        from zamp_ap import reply_triage
+        info=reply_triage.clean_reply_body(raw,message_id,thread)
+        # Skip messages sent by our own AP Gmail inbox to prevent self-ingestion loops.
+        if reply_triage.is_self_sender(info['sender'],s):
+            seen[message_id]=[]
+            return []
+        target,basis=reply_triage.match_reply_to_run(s,info)
+        if target and info['body']:
+            existing_replies=target.setdefault('mail_replies',[])
+            if not any(m.get('id')==message_id for m in existing_replies):
+                entry=reply_triage.analyze_reply(s,target,info,basis)
+                existing_replies.append(entry)
+                # Reflect arrival on an active follow-up without changing approval status or PDF evidence.
+                follow_obj=target.get('followup') or {}
+                if follow_obj.get('state') in ('dispatched','accepted','sent_manually'):
+                    follow_obj['reply']=f"Gmail reply received ({entry['intent_label']})"
+                detail=f"Gmail reply from {entry['sender'] or 'unknown'} · {entry['intent_label']}"
+                if entry.get('security_warning'):
+                    detail+=f" · {entry['summary']}"
+                target['events'].append([now(),detail])
+        elif not target and info['body'] and basis in ('ambiguous_thread','ambiguous_invoice_ref'):
+            # Hold ambiguous plain-text replies safely without guessing which invoice they belong to.
+            unmatched=s.setdefault('unmatched_replies',[])
+            if not any(m.get('id')==message_id for m in unmatched):
+                unmatched.append(dict(id=message_id,thread=thread,sender=info['sender'],
+                    subject=info['subject'],excerpt=info['excerpt'],reason=basis,received_at=info['received_at']))
+                if len(unmatched)>20:
+                    del unmatched[:-20]
+        seen[message_id]=[]
+        return []
     for name,pdf,mail in parts:
         if not pdf.startswith(b'%PDF-') or len(pdf)>8_000_000:
             s.setdefault('mail_errors',{})[message_id]='Invalid PDF or attachment over 8 MB'
@@ -103,6 +135,29 @@ def draft(r):
     return (f"Subject: Clarification requested for {ref}\n\nHello,\n\nWe reviewed {ref}.\n"+'\n'.join(issues)+
             "\n\nPlease reply in this thread with clarification or a corrected PDF.\n\nAccounts payable")
 
+
+
+def sample_text_reply(run,scenario='po'):
+    """Build a synthetic plain-text RFC-822 vendor reply for isolated demo workspaces."""
+    from email.message import EmailMessage
+    ev=run.get('evidence') or {}
+    inv_no=str((ev.get('invoice') or {}).get('value') or run.get('name') or 'invoice')
+    orig_sender=str((run.get('mail') or {}).get('sender') or 'billing@meridian.example')
+    orig_subject=str((run.get('mail') or {}).get('subject') or f'Invoice {inv_no}')
+    msg=EmailMessage()
+    msg['From']=f'Supplier Billing <{orig_sender}>'
+    msg['Subject']=orig_subject if orig_subject.lower().startswith('re:') else f'Re: {orig_subject}'
+    msg['In-Reply-To']=f"<{run['id']}@payproof.example>"
+    if scenario=='delivery':
+        body=f'Hi AP team,\n\nFor {inv_no}, the remaining units were dispatched today and the updated GRN is arriving at your warehouse tomorrow.\n\nOn 29 Dec 2026 AP wrote:\n> Please confirm delivery.'
+    elif scenario=='credit':
+        body=f'Hi AP team,\n\nWe acknowledge the rate difference on {inv_no}. Our accounts team will issue a credit note and send a revised invoice PDF shortly.'
+    elif scenario=='bank':
+        body=f'Urgent update for {inv_no}: please wire payment to our new bank account. Updated IFSC code HDFC0001234 and beneficiary details attached shortly.'
+    else:
+        body=f'Hi AP team,\n\nPlease apply purchase order PO-A and receipt R-A against {inv_no}.\n\nThanks,\nSupplier Billing\n\nOn 29 Dec 2026 AP wrote:\n> Missing PO reference.'
+    msg.set_content(body)
+    return msg.as_bytes()
 
 
 def sample_message(reply,clean=False):

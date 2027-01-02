@@ -135,7 +135,8 @@ def collect(token,mail):
     except httpx.HTTPStatusError as error:
         if error.response.status_code!=404: raise
         cursor=api(token,'profile')['historyId']
-        for page in pages(token,'messages',q=f"in:inbox after:{mail['since']} has:attachment"):
+        # Omit has:attachment so plain-text vendor replies are also picked up after a history reset.
+        for page in pages(token,'messages',q=f"in:inbox after:{mail['since']}"):
             for item in page.get('messages',[]): ids[item['id']]=True
     return list(ids),cursor
 

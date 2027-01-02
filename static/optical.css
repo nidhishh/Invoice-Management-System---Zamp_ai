@@ -1245,7 +1245,7 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
 
 #review .invoice-head {
   background: transparent;
-  padding: 18px 0 14px;
+  padding: 10px 0 8px;
   position: relative;
 }
 .invoice-head h1 { font-size: 23px; line-height: 1.2; color: var(--ink); }
@@ -1298,7 +1298,7 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
   background: var(--vel-pin);
   border-block: 1px solid var(--vel-line);
 }
-.invoice-totals > div { padding: 12px 16px; transition: background-color 140ms var(--ease); }
+.invoice-totals > div { padding: 8px 14px; transition: background-color 140ms var(--ease); }
 .invoice-totals > div + div { border-left: 1px solid var(--vel-line); }
 .invoice-totals > div[data-locate] { cursor: pointer; }
 .invoice-totals > div[data-locate]:hover { background: var(--vel-hover); }
@@ -1903,6 +1903,292 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
   box-shadow: none;
   margin-top: 16px;
 }
+
+/* =============================================================================
+   LIVE GMAIL PLAIN-TEXT REPLY TRIAGE (Archival Advisory Strip & Pills)
+   ============================================================================= */
+.reply-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  background: var(--brass-bg);
+  color: var(--brass);
+  border: 1px solid var(--brass-line);
+  vertical-align: middle;
+}
+.reply-pill.is-alert {
+  background: var(--vermilion-bg);
+  color: var(--vermilion);
+  border-color: var(--vermilion-line);
+}
+.reply-triage-strip {
+  margin: 0;
+  padding: 12px 18px;
+  background: var(--vel-pin);
+  border-bottom: 1px solid var(--vel-line);
+  border-left: 3px solid var(--brass-accent);
+  display: grid;
+  gap: 8px;
+}
+.reply-triage-strip.is-warning {
+  background: var(--vermilion-bg);
+  border-left-color: var(--vermilion-accent);
+}
+.reply-triage-strip.is-reviewed {
+  background: var(--vel-sheet);
+  border-left-color: var(--vel-line-strong);
+}
+.reply-triage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.reply-triage-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.reply-eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-2);
+}
+.reply-intent-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--brass-bg);
+  color: var(--brass);
+  border: 1px solid var(--brass-line);
+}
+.reply-intent-pill.is-alert {
+  background: var(--vermilion-bg);
+  color: var(--vermilion);
+  border-color: var(--vermilion-line);
+}
+.reply-mismatch-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--brass-bg);
+  color: var(--brass);
+  border: 1px solid var(--brass-accent);
+}
+.reply-time {
+  font-size: 11px;
+  color: var(--muted);
+}
+.reply-quote {
+  margin: 0;
+  padding: 6px 10px;
+  border-left: 2px solid var(--vel-line-strong);
+  background: var(--vel-sheet);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.reply-warning-copy {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--vermilion);
+}
+.reply-entities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.reply-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: var(--vel-sheet);
+  border: 1px solid var(--vel-line);
+  color: var(--ink-2);
+}
+.reply-chip i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.reply-chip.is-open { border-color: var(--forest-line); color: var(--forest); background: var(--forest-bg); }
+.reply-chip.is-open i { background: var(--forest); }
+.reply-chip.is-missing { border-color: var(--vermilion-line); color: var(--vermilion); background: var(--vermilion-bg); }
+.reply-chip.is-missing i { background: var(--vermilion); }
+.reply-triage-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.reply-advisory-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+.reply-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.reply-actions form { margin: 0; }
+.reply-earlier {
+  border-top: 1px dashed var(--vel-line-strong);
+  padding-top: 6px;
+  font-size: 12px;
+}
+.reply-earlier-row {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--vel-line);
+}
+.reply-earlier-row:last-child { border-bottom: 0; }
+.reply-earlier-row p { margin: 2px 0 0; color: var(--ink-2); }
+.reply-corr-item {
+  padding: 8px 10px;
+  border-left: 3px solid var(--brass-accent);
+  background: var(--vel-pin);
+  border-radius: 0 4px 4px 0;
+}
+.reply-corr-item.is-warning {
+  border-left-color: var(--vermilion-accent);
+  background: var(--vermilion-bg);
+}
+.reply-corr-item p { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; }
+
+/* Compact above-the-fold Supplier Verdict header + collapsible secondary details (keeps CTA < 768px). */
+.sv-head-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sv-head-sub b { font-size: 14px; color: var(--ink); font-weight: 650; }
+.sv-sub-note { font-size: 12px; color: var(--muted); }
+.sv-details {
+  border-top: 1px dashed var(--vel-line-strong);
+  padding-top: 8px;
+  font-size: 12px;
+}
+.sv-details summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  font-weight: 600;
+  font-size: 12px;
+  user-select: none;
+}
+.sv-details[open] { display: grid; gap: 8px; }
+.sv-details[open] summary { margin-bottom: 2px; }
+.sv-combo-form { display: grid; gap: 10px; }
+.sv-combo-table { margin: 0; border: 1px solid var(--vel-line); border-radius: 5px; overflow: hidden; }
+
+/* Unified Multi-Field Verification Table (confirm unchanged with 0 reason, edit with reason). */
+.uv-card {
+  margin: 0 16px 14px;
+  border: 1px solid var(--brass-line);
+  border-radius: 6px;
+  background: var(--vel-sheet);
+  overflow: hidden;
+}
+.uv-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 9px 13px;
+  background: var(--vel-pin);
+  border-bottom: 1px solid var(--vel-line);
+}
+.uv-head strong { font-size: 13px; color: var(--ink); }
+.uv-head small { font-size: 11.5px; color: var(--muted); }
+.uv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.uv-table th {
+  text-align: left;
+  padding: 6px 10px;
+  background: var(--vel-hover);
+  border-bottom: 1px solid var(--vel-line);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.uv-table td {
+  padding: 7px 10px;
+  border-top: 1px solid var(--vel-line);
+  vertical-align: middle;
+}
+.uv-row:first-child td { border-top: 0; }
+.uv-field-btn { font-weight: 600; color: var(--ink); }
+.uv-page-btn { font-size: 11.5px; color: var(--muted); }
+.uv-missing { color: var(--brass); font-weight: 600; font-size: 11.5px; }
+.uv-decision-cell { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.uv-check-lbl { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--ink); cursor: pointer; }
+.uv-edit-toggle { font-size: 11.5px; color: var(--muted); }
+.uv-edit-row td { background: var(--vel-pin); padding: 8px 10px; }
+.uv-edit-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 8px;
+}
+.uv-edit-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; font-weight: 600; color: var(--ink-2); }
+.uv-edit-grid input { padding: 6px 8px; border: 1px solid var(--vel-line-strong); border-radius: 4px; background: #fff; font-size: 12.5px; }
+.uv-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  border-top: 1px solid var(--vel-line);
+  background: var(--vel-pin);
+}
+.quick-skip { font-size: 12.5px; color: var(--muted); }
+/* Inline 1-char PO Buyer typo quick-fix strip & clean OCR-timeout / unreadable-scan actions. */
+.uv-suggest-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 13px;
+  background: var(--brass-bg);
+  border-bottom: 1px solid var(--brass-line);
+}
+.uv-suggest-bar form { margin: 0; }
+.uv-suggest-info { display: flex; flex-direction: column; gap: 2px; }
+.uv-suggest-info small { font-size: 11px; color: var(--brass); font-weight: 600; }
+.uv-suggest-code { font-size: 12.5px; color: var(--ink); }
+.scan-stop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+.scan-stop-actions form { margin: 0; }
 
 /* =============================================================================
    SCREEN 4: PURCHASE ORDERS LEDGER HARMONIZATION
