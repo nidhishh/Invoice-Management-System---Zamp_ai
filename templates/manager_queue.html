@@ -1,0 +1,273 @@
+{# Dedicated Finance Manager Approval & Risk Console (no AP upload dropzone or intake clutter). #}
+<div hidden id="queue-version" {% if s.demo_history %}data-demo-history {% endif %}data-version="{{queue_version}}"></div>
+{% if s.sync_error or s.mail_error %}<div class="alert row" id="connection-alert"><span>{{s.sync_error}} {{s.mail_error}} <a href="/imports" class="link">Check connections</a></span><button type="button" aria-label="Dismiss connection warning">{{icon('x',18)}}</button></div>{% endif %}
+
+<div id="manager-console">
+  {# Obsidian Executive Hero with inline AP approval threshold control and ERP export links. #}
+  <section class="mgr-hero" aria-label="Finance Manager console header">
+    <div class="mgr-hero-copy">
+      <span class="mgr-eyebrow">Finance Controller &middot; Maker-Checker Console</span>
+      <h1>Approval &amp; Risk Console</h1>
+      <p>Sign off verified bills above <strong class="mono">{{mgr.cap_label}}</strong>, resolve AP escalations, and monitor spend risk.</p>
+    </div>
+    <div class="mgr-hero-controls">
+      <form class="mgr-policy-form" method="post" action="/policy">
+        {{hidden()}}
+        <label for="mgr-ap-cap">AP limit (&#8377;)</label>
+        <input id="mgr-ap-cap" type="number" required min="0" name="finance" value="{{policy.finance}}">
+        <button class="mgr-limit-btn" type="submit">Update limit</button>
+      </form>
+      <div class="mgr-export-links">
+        <a class="mgr-export-btn" href="/erp/csv">{{icon('download',14)}} Export CSV</a>
+        <a class="mgr-export-btn is-ghost" href="/erp/json">JSON</a>
+      </div>
+    </div>
+  </section>
+
+  {# Four clickable controller KPI cards that switch directly to the corresponding workbench tab. #}
+  <section class="mgr-kpi-grid" aria-label="Executive KPIs">
+    {% for kpi in mgr.kpis %}
+    <button type="button" class="mgr-kpi is-{{kpi.key}}" data-mgr-tab="{{kpi.tab}}">
+      <span class="mgr-kpi-label">{{kpi.label}}</span>
+      <strong class="mgr-kpi-val mono">{{kpi.total}}</strong>
+      <small class="mgr-kpi-sub">{{kpi.sub}}</small>
+    </button>
+    {% endfor %}
+  </section>
+
+  {# Two-column executive workspace: left workbench + right oversight rail. #}
+  <div class="mgr-grid">
+    <section class="card mgr-main">
+      <div class="mgr-toolbar">
+        <div class="mgr-tabs" role="tablist" aria-label="Manager workbench views">
+          <button type="button" class="pill" data-mgr-tab="signoff" aria-pressed="true">Needs Sign-off <span class="count">{{mgr.counts.signoff}}</span></button>
+          <button type="button" class="pill" data-mgr-tab="ready" aria-pressed="false">All Ready <span class="count">{{mgr.counts.ready}}</span></button>
+          <button type="button" class="pill" data-mgr-tab="risk" aria-pressed="false">Risk &amp; Blocked <span class="count">{{mgr.counts.risk}}</span></button>
+          <button type="button" class="pill" data-mgr-tab="ledger" aria-pressed="false">Approval Ledger <span class="count">{{mgr.counts.ledger}}</span></button>
+        </div>
+        <label class="search mgr-search">{{icon('search')}}<input type="search" id="mgr-query" placeholder="Search supplier, invoice, or approver" aria-label="Search manager console"></label>
+      </div>
+
+      {# Panel 1: Priority sign-off queue (above AP cap Ready bills + AP-escalated exceptions). #}
+      <div class="mgr-panel" data-mgr-panel="signoff">
+        {% if mgr.signoff_queue %}
+        <div class="scroll">
+          <table class="mgr-table">
+            <thead><tr><th>Supplier / Invoice</th><th>Reason</th><th class="num">Amount</th><th>Age</th><th>Action</th></tr></thead>
+            <tbody>
+            {% for entry in mgr.signoff_queue %}{% set a=entry.run %}{% set e=a.get('evidence',{}) %}{% set w=work[a.id] %}
+              <tr class="mgr-row" data-url="/runs/{{a.id}}">
+                <td>
+                  <a class="link" href="/runs/{{a.id}}">{{e.get('supplier',{}).get('value') or 'Unknown supplier'}}</a>
+                  <small class="mono">{{e.get('invoice',{}).get('value') or a.name}}
+                  {% if entry.kind=='above_cap' %}<span class="mgr-cap-tag">Above {{mgr.cap_label}}</span>{% else %}<span class="manager-escalate-tag">Escalated</span>{% endif %}
+                  </small>
+                </td>
+                <td>
+                  <span class="mgr-reason">{{entry.reason}}</span>
+                  {% if entry.kind=='escalated' and w.summary %}<small class="muted mgr-sub-reason">{{w.summary}}</small>{% endif %}
+                </td>
+                <td class="num mono">{{amount(e.gross.value, e.currency.value) if e and e.gross.verified else 'Unknown'}}</td>
+                <td class="mono">{{w.age}}</td>
+                <td class="mgr-actions-cell">
+                  {% if entry.kind=='above_cap' %}
+                  <button class="primary mgr-sign-btn" type="button" data-open="confirm-{{a.id}}">Sign off</button>
+                  <a class="link" href="/runs/{{a.id}}">Inspect</a>
+                  {% else %}
+                  <a class="secondary" href="/runs/{{a.id}}">Inspect</a>
+                  <details class="mgr-return-details">
+                    <summary>Return to AP</summary>
+                    <form method="post" action="/claims/{{a.id}}/return-to-ap">
+                      {{hidden(a)}}
+                      <input type="hidden" name="origin" value="manager">
+                      <input type="text" name="reason" required placeholder="Guidance for AP">
+                      <button class="secondary" type="submit">Send back</button>
+                    </form>
+                  </details>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="mgr-empty-search" hidden>No sign-off items match your search.</p>
+        {% else %}
+        <div class="empty mgr-empty">
+          <span class="tile">{{icon('shield-check',22)}}</span>
+          <h3>Sign-off queue clear</h3>
+          <p>No bills above {{mgr.cap_label}} or AP escalations awaiting your decision.</p>
+        </div>
+        {% endif %}
+      </div>
+
+      {# Panel 2: All Ready bills across both AP and Manager thresholds. #}
+      <div class="mgr-panel" data-mgr-panel="ready" hidden>
+        {% if mgr.all_ready %}
+        <div class="scroll">
+          <table class="mgr-table">
+            <thead><tr><th>Supplier / Invoice</th><th>Authority</th><th class="num">Amount</th><th>Age</th><th>Action</th></tr></thead>
+            <tbody>
+            {% for entry in mgr.all_ready %}{% set a=entry.run %}{% set e=a.get('evidence',{}) %}{% set w=work[a.id] %}
+              <tr class="mgr-row" data-url="/runs/{{a.id}}">
+                <td>
+                  <a class="link" href="/runs/{{a.id}}">{{e.get('supplier',{}).get('value') or 'Unknown supplier'}}</a>
+                  <small class="mono">{{e.get('invoice',{}).get('value') or a.name}}</small>
+                </td>
+                <td>{% if entry.above_cap %}<span class="mgr-cap-tag">Above {{mgr.cap_label}}</span>{% else %}<span class="mgr-within-tag">Within AP limit</span>{% endif %}</td>
+                <td class="num mono">{{amount(e.gross.value, e.currency.value) if e and e.gross.verified else 'Unknown'}}</td>
+                <td class="mono">{{w.age}}</td>
+                <td class="mgr-actions-cell">
+                  <button class="primary mgr-sign-btn" type="button" data-open="confirm-{{a.id}}">Sign off</button>
+                  <a class="link" href="/runs/{{a.id}}">Inspect</a>
+                </td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="mgr-empty-search" hidden>No ready bills match your search.</p>
+        {% else %}
+        <div class="empty mgr-empty">
+          <span class="tile">{{icon('inbox',22)}}</span>
+          <h3>No ready bills</h3>
+          <p>Verified invoices ready for approval will appear here.</p>
+        </div>
+        {% endif %}
+      </div>
+
+      {# Panel 3: Risk & Blocked items (duplicates, overcharges, suspended suppliers). #}
+      <div class="mgr-panel" data-mgr-panel="risk" hidden>
+        {% if mgr.risk_items %}
+        <div class="scroll">
+          <table class="mgr-table">
+            <thead><tr><th>Supplier / Invoice</th><th>Risk Signal</th><th class="num">Amount</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+            {% for a in mgr.risk_items %}{% set e=a.get('evidence',{}) %}{% set w=work[a.id] %}
+              <tr class="mgr-row" data-url="/runs/{{a.id}}">
+                <td>
+                  <a class="link" href="/runs/{{a.id}}">{{e.get('supplier',{}).get('value') or 'Unknown supplier'}}</a>
+                  <small class="mono">{{e.get('invoice',{}).get('value') or a.name}}</small>
+                </td>
+                <td>
+                  {% if a.status=='Duplicate blocked' %}<span class="mgr-risk-pill is-dup">Duplicate blocked</span>
+                  {% elif a.vendor_status=='suspended' or a.matched_vendor_status=='suspended' %}<span class="mgr-risk-pill is-susp">Suspended KYC</span>
+                  {% elif w.excess %}<span class="variance-chip">+{{cash(w.excess)}} over PO</span>
+                  {% else %}<span class="mgr-risk-pill">{{(a.control_hold or {}).get('name') or 'Control hold'}}</span>{% endif %}
+                  <small class="muted mgr-sub-reason">{{w.summary}}</small>
+                </td>
+                <td class="num mono">{{amount(e.gross.value, e.currency.value) if e and e.gross.verified else 'Unknown'}}</td>
+                <td>{{badge(a.status)}}</td>
+                <td><a class="link" href="/runs/{{a.id}}">Inspect</a></td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="mgr-empty-search" hidden>No flagged items match your search.</p>
+        {% else %}
+        <div class="empty mgr-empty">
+          <span class="tile">{{icon('shield-check',22)}}</span>
+          <h3>No active risk flags</h3>
+          <p>Duplicate claims, price overcharges, and suspended vendor bills appear here.</p>
+        </div>
+        {% endif %}
+      </div>
+
+      {# Panel 4: Immutable Approval & Rejection Ledger with Manager vs AP distinction. #}
+      <div class="mgr-panel" data-mgr-panel="ledger" hidden>
+        <div class="mgr-erp-bar">
+          <strong>ERP posting batch</strong>
+          <div class="actions">
+            <a class="secondary" href="/erp/csv">Download CSV</a>
+            <a class="secondary" href="/erp/json">JSON</a>
+          </div>
+          <small>Approved bills only. Records approval — no payment sent.</small>
+        </div>
+        {% if mgr.ledger %}
+        <div class="scroll">
+          <table class="mgr-table">
+            <thead><tr><th>Supplier / Invoice</th><th>Approver</th><th>Decision</th><th class="num">Amount</th><th>When</th></tr></thead>
+            <tbody>
+            {% for item in mgr.ledger %}{% set a=item.run %}{% set e=a.get('evidence',{}) %}
+              <tr class="mgr-row" data-url="/runs/{{a.id}}">
+                <td>
+                  <a class="link" href="/runs/{{a.id}}">{{e.get('supplier',{}).get('value') or 'Unknown supplier'}}</a>
+                  <small class="mono">{{e.get('invoice',{}).get('value') or a.name}}</small>
+                </td>
+                <td><span class="mgr-role-chip {{'is-mgr' if item.is_manager else ''}}">{{item.actor}}</span></td>
+                <td>{{badge(item.status)}}{% if item.reason %}<small class="muted mgr-sub-reason">{{item.reason}}</small>{% endif %}</td>
+                <td class="num mono">{{item.amount}}</td>
+                <td class="mono mgr-time">{{item.time_ist or '—'}}</td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="mgr-empty-search" hidden>No ledger entries match your search.</p>
+        {% else %}
+        <div class="empty mgr-empty">
+          <span class="tile">{{icon('history',22)}}</span>
+          <h3>No decisions recorded yet</h3>
+          <p>Approved and rejected invoices will build your audit ledger here.</p>
+        </div>
+        {% endif %}
+      </div>
+    </section>
+
+    {# Right Oversight Rail: supplier exposure rollup + recent Maker-Checker governance feed. #}
+    <aside class="mgr-rail" aria-label="Oversight rail">
+      <section class="card mgr-rail-card">
+        <div class="mgr-rail-head">
+          <h2>Vendor Exposure &amp; Risk Watch</h2>
+          <a class="link" href="/balances">PO ledger</a>
+        </div>
+        {% if mgr.vendor_watch %}
+        <ul class="mgr-vendor-list">
+          {% for v in mgr.vendor_watch %}
+          <li class="mgr-vendor-item">
+            <div class="mgr-vendor-top">
+              <strong title="{{v.name}}">{{v.name}}</strong>
+              <span class="mgr-flag is-{{v.flag|lower}}">{{v.flag}}</span>
+            </div>
+            <div class="mgr-vendor-meta mono">
+              <span>Approved {{v.approved}}</span>
+              <span>Open {{v.open}}</span>
+            </div>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="mgr-rail-empty">Supplier spend and risk indicators appear once invoices arrive.</p>
+        {% endif %}
+      </section>
+
+      <section class="card mgr-rail-card">
+        <div class="mgr-rail-head">
+          <h2>Maker-Checker Activity</h2>
+          <span class="muted mono">IST</span>
+        </div>
+        {% if mgr.activity %}
+        <ol class="mgr-feed">
+          {% for ev in mgr.activity %}
+          <li class="mgr-feed-item">
+            <span class="mgr-feed-dot is-{{ev.action}}" aria-hidden="true"></span>
+            <div class="mgr-feed-body">
+              <p><strong>{{ev.actor}}</strong> &middot; {{ev.label}}{% if ev.ref %} &mdash; <a class="link mono" href="{{ev.url}}">{{ev.ref}}</a>{% endif %}</p>
+              <small class="mono muted">{{ev.time_ist}}</small>
+            </div>
+          </li>
+          {% endfor %}
+        </ol>
+        {% else %}
+        <p class="mgr-rail-empty">Approvals, escalations, returns, and limit changes are logged here.</p>
+        {% endif %}
+      </section>
+    </aside>
+  </div>
+</div>
+
+{# Reuse the existing confirmation modal for every Ready invoice the Finance Manager can sign off. #}
+{% for entry in mgr.all_ready %}
+{% set a=entry.run %}{% set e=a.evidence %}{% include 'queue_approval.html' %}
+{% endfor %}

@@ -8,7 +8,7 @@
 <svg id="proof-tether" aria-hidden="true" hidden><path d=""></path><circle cx="0" cy="0" r="3.5"></circle><circle cx="0" cy="0" r="3.5"></circle></svg>
 <div class="stage-bar">
 <div class="flex items-center gap-3 flex-wrap">
-<a class="muted inline-flex items-center gap-2" id="return-queue" href="/">{{icon('arrow-left',15)}} Dashboard</a>
+<a class="muted inline-flex items-center gap-2" id="return-queue" href="/">{{icon('arrow-left',15)}} {{'Manager console' if actor=='Finance Manager' else 'Dashboard'}}</a>
 {% if r.stages and r.status not in ('Processing','Failed') %}
 {% set st=review_ui.stage_summary(r) %}
 <button class="link" id="stage-toggle" aria-expanded="false" aria-controls="pipeline">{{icon('history',14)}} {{st.done}}/{{st.total}} checks &middot; {{st.elapsed}} &middot; Show stages</button>
@@ -112,6 +112,12 @@ All {{resolved.requested}} billed units are covered. Your approval is still requ
 <small class="{{'confirmed' if state in ('Verified','AP verified','Applied','After advance') else 'uncertain'}}">{{state}}</small></div>
 {% endfor %}
 </div>
+{# Show Finance Manager guidance when an escalated bill is returned to AP. #}
+{% if r.get('manager_note') and r.status=='Needs review' %}
+<div class="mgr-note-banner" role="note">
+<strong>Finance Manager guidance:</strong> {{r.manager_note.note}}
+</div>
+{% endif %}
 {# Archival plain-text Gmail Reply Triage strip: strictly advisory, never overrides verified PDF/GRN math. #}
 {% if r.mail_replies %}
 {% set latest=r.mail_replies[-1] %}
@@ -577,9 +583,14 @@ Approval records the invoice for export. It does not send payment.</p>
 <details id="more" class="review-details"><summary>Details</summary>
 {% if r.status=='Needs review' and not r.child and actor=='AP executive' and not r.get('manager_escalated') and not is_suspended_verdict %}
 <form class="card pad stack" method="post" action="/claims/{{r.id}}/escalate-manager">{{hidden(r)}}
-<div class="row"><h3>Escalate to Finance Manager</h3><small>Moves into Manager inbox</small></div>
+<div class="row"><h3>Escalate to Finance Manager</h3><small>Moves into Manager console</small></div>
 <input type="text" name="reason" placeholder="Reason for escalation (optional)">
 <button class="secondary" type="submit">Escalate to Manager</button>
+</form>{% elif r.status=='Needs review' and not r.child and actor=='Finance Manager' and r.get('manager_escalated') %}
+<form class="card pad stack" method="post" action="/claims/{{r.id}}/return-to-ap">{{hidden(r)}}
+<div class="row"><h3>Return to AP</h3><small>Clears escalation with guidance</small></div>
+<input type="text" name="reason" required placeholder="Tell AP what to verify or collect">
+<button class="secondary" type="submit">Return to AP</button>
 </form>{% endif %}
 {% include 'response.html' %}
 {% include 'correspondence.html' %}

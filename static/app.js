@@ -42,7 +42,7 @@ async function start(file, sample) {
     triggers.forEach(b => b.disabled = false);
   }
 }
-fileInput.onchange = () => fileInput.files.length && start(fileInput.files);
+if (fileInput) fileInput.onchange = () => fileInput.files.length && start(fileInput.files);
 const drop = $('#drop');
 if (drop) {
   drop.ondragover = e => {e.preventDefault(); drop.classList.add('drag');};
@@ -655,6 +655,7 @@ async function poll() {
         $('#main').replaceChildren(...$('#main',updated).childNodes);
         restoreQueueLink();
         autoLocateSupplier();
+        initManagerConsole();
       }
     }
   } catch {
@@ -975,3 +976,78 @@ function autoLocateSupplier() {
   }
 }
 autoLocateSupplier();
+
+// Dedicated Finance Manager console interactions: tab switching, live search, and continuous sign-off dialogs.
+function initManagerConsole() {
+  const root = $('#manager-console');
+  if (!root) return;
+  const tabBtns = all('[data-mgr-tab]', root);
+  const panels = all('[data-mgr-panel]', root);
+  const searchInput = $('#mgr-query', root);
+  let activeTab = 'signoff';
+
+  function filterPanel() {
+    const q = (searchInput?.value || '').trim().toLowerCase();
+    for (const panel of panels) {
+      const isCurrent = panel.dataset.mgrPanel === activeTab;
+      panel.hidden = !isCurrent;
+      if (!isCurrent) continue;
+      let shown = 0;
+      const rows = all('.mgr-row', panel);
+      for (const row of rows) {
+        const hit = !q || row.textContent.toLowerCase().includes(q);
+        row.hidden = !hit;
+        if (hit) shown++;
+      }
+      const emptySearch = $('.mgr-empty-search', panel);
+      if (emptySearch) emptySearch.hidden = !(rows.length > 0 && shown === 0);
+    }
+  }
+
+  function setTab(nextTab) {
+    if (!panels.some(p => p.dataset.mgrPanel === nextTab)) return;
+    activeTab = nextTab;
+    try { sessionStorage.setItem('payproofMgrTab', activeTab); } catch {}
+    tabBtns.forEach(btn => {
+      if (btn.closest('.mgr-tabs')) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.mgrTab === activeTab));
+      }
+    });
+    filterPanel();
+  }
+
+  // Restore last selected manager tab when returning from an approval or escalation action.
+  try {
+    const saved = sessionStorage.getItem('payproofMgrTab');
+    if (saved && panels.some(p => p.dataset.mgrPanel === saved)) activeTab = saved;
+  } catch {}
+
+  root.addEventListener('click', e => {
+    const btn = e.target.closest('[data-mgr-tab]');
+    if (!btn) return;
+    setTab(btn.dataset.mgrTab);
+  });
+
+  if (searchInput) searchInput.addEventListener('input', filterPanel);
+  setTab(activeTab);
+  showRecordedApproval();
+
+  // Reopen the next Ready sign-off dialog during continuous Manager approval flows.
+  const params = new URLSearchParams(location.search);
+  if (params.get('next_approve') === '1' || params.get('all_approved') === '1') {
+    const clean = new URLSearchParams(location.search);
+    const shouldOpen = clean.get('next_approve') === '1';
+    const doneAll = clean.get('all_approved') === '1';
+    clean.delete('next_approve');
+    clean.delete('all_approved');
+    const qs = clean.toString();
+    window.history.replaceState(null, '', '/' + (qs ? '?' + qs : ''));
+    if (shouldOpen) {
+      const nextDlg = $('dialog.quick');
+      if (nextDlg) nextDlg.showModal();
+    } else if (doneAll) {
+      notify('All ready invoices approved.');
+    }
+  }
+}
+initManagerConsole();

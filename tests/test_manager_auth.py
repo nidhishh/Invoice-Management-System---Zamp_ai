@@ -101,7 +101,7 @@ class ManagerAuthTests(unittest.TestCase):
         ap_cap = self.flow.c.post('/policy', data=dict(csrf=test_flow.field(dash, 'csrf'), key=app.uid(), finance='50000'))
         self.assertEqual(ap_cap.status_code, 403)
 
-        # Finance Manager sees the escalated invoice in My inbox and updates the AP approval limit cleanly.
+        # Finance Manager sees the escalated invoice in the dedicated console and updates the AP approval limit cleanly.
         self._switch_role('Finance Manager', '/')
         mgr_dash = self.flow.c.get('/')
         self.assertIn('INV-ESC', mgr_dash.text)
@@ -110,3 +110,57 @@ class ManagerAuthTests(unittest.TestCase):
         self.assertEqual(set_cap.status_code, 200)
         with workspace(self.sid) as (s, _):
             self.assertEqual(s['policy']['finance'], 50000)
+
+    def test_manager_gets_dedicated_console_and_can_return_escalation_to_ap(self):
+        # AP Executive sees the operational desk with PDF upload dropzone, NOT the Manager console.
+        ap_dash = self.flow.c.get('/')
+        self.assertIn('Drop invoice PDFs here', ap_dash.text)
+        self.assertNotIn('Approval &amp; Risk Console', ap_dash.text)
+
+        # Upload and escalate an exception from AP to Finance Manager.
+        page, rid = self._upload_invoice('INV-RET', 100, po='PO-B', grn='R-B')
+        self.flow.c.post(
+            f'/claims/{rid}/escalate-manager',
+            data=self.flow.form(page, reason='Need controller call'),
+        )
+
+        # AP cannot invoke return-to-ap (403 server-side).
+        with workspace(self.sid) as (s, _):
+            cur_stamp = app.stamp(s['runs'][rid])
+        ap_ret = self.flow.c.post(
+            f'/claims/{rid}/return-to-ap',
+            data=dict(csrf=self.flow.form(page)['csrf'], key=app.uid(), stamp=cur_stamp, reason='Nope'),
+        )
+        self.assertEqual(ap_ret.status_code, 403)
+
+        # Switch to Finance Manager: dedicated console renders without AP upload dropzone.
+        self._switch_role('Finance Manager', '/')
+        mgr_dash = self.flow.c.get('/')
+        self.assertIn('Approval &amp; Risk Console', mgr_dash.text)
+        self.assertIn('Needs Your Sign-off', mgr_dash.text)
+        self.assertIn('Vendor Exposure &amp; Risk Watch', mgr_dash.text)
+        self.assertIn('Update limit', mgr_dash.text)
+        self.assertNotIn('Drop invoice PDFs here', mgr_dash.text)
+
+        # Manager returns the escalated bill back to AP with guidance note.
+        ret = self.flow.c.post(
+            f'/claims/{rid}/return-to-ap',
+            data=dict(
+                csrf=test_flow.field(mgr_dash, 'csrf'),
+                key=app.uid(),
+                stamp=cur_stamp,
+                origin='manager',
+                reason='Ask warehouse for signed GRN copy',
+            ),
+        )
+        self.assertEqual(ret.status_code, 200)
+        with workspace(self.sid) as (s, _):
+            r = s['runs'][rid]
+            self.assertNotIn('manager_escalated', r)
+            self.assertEqual(r['manager_note']['note'], 'Ask warehouse for signed GRN copy')
+
+        # Switch back to AP and verify the Manager guidance note appears on the invoice review page.
+        self._switch_role('AP executive', f'/runs/{rid}')
+        ap_review = self.flow.c.get(f'/runs/{rid}')
+        self.assertIn('Finance Manager guidance:', ap_review.text)
+        self.assertIn('Ask warehouse for signed GRN copy', ap_review.text)

@@ -12,21 +12,21 @@
 {# Version static CSS/JS URLs with file mtime so browsers always load the latest assets after edits. #}
 <link rel="stylesheet" href="{{asset('app.css')}}"><script src="{{asset('app.js')}}" defer></script><link rel="stylesheet" href="{{asset('worker.css')}}">{% if page in ('queue','review','balances') %}<link rel="stylesheet" href="{{asset('dashboard.css')}}">{% endif %}{% if page=='review' %}<link rel="stylesheet" href="{{asset('review.css')}}">{% endif %}{% if page=='balances' %}<link rel="stylesheet" href="{{asset('orders.css')}}"><script defer src="{{asset('orders.js')}}"></script>{% endif %}<link rel="stylesheet" href="{{asset('optical.css')}}"></head>
 {# Auto-collapse the Obsidian Command Rail to 56px on Audit Review so the light-table gets maximum horizontal space. #}
-<body data-page="{{page}}" class="{{'rail-collapsed' if page=='review' else ''}}">
+<body data-page="{{page}}" data-role="{{'manager' if actor=='Finance Manager' else 'ap'}}" class="{{'rail-collapsed' if page=='review' else ''}}">
 <aside>
 <div class="brand-bar">
 {# PayProof geometric shield + P + proof checkmark monogram (uses fill-rule="evenodd" to inherit var(--obs-brass)). #}
 <a class="brand" href="/" aria-label="PayProof home"><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><path fill-rule="evenodd" d="M16 2L28 6.2V15.4C28 22.8 22.9 28.4 16 30.5C9.1 28.4 4 22.8 4 15.4V6.2L16 2ZM16 4.4L6.3 7.8V15.4C6.3 21.4 10.4 26.1 16 28C21.6 26.1 25.7 21.4 25.7 15.4V7.8L16 4.4Z"/><path fill-rule="evenodd" d="M9.5 8.5H15.8C18.1 8.5 19.6 10 19.6 12.4C19.6 14.8 18.1 16.3 15.8 16.3H12.2V22H9.5V8.5ZM12.2 10.9V13.9H15.5C16.4 13.9 17 13.3 17 12.4C17 11.5 16.4 10.9 15.5 10.9H12.2Z"/><path d="M13.8 19.8L15.4 18.2L17.4 20.1L21.8 15.6L23.4 17.2L17.4 23.3L13.8 19.8Z"/></svg><span>PayProof</span></a>
 <button type="button" id="rail-toggle" aria-label="Toggle navigation rail" aria-pressed="{{'true' if page=='review' else 'false'}}" title="Toggle navigation rail">{{icon('panel-left',16)}}</button>
 </div>
-<div class="side-label">Accounts payable</div>
-<nav>{% for id,url,title,ic in [('queue','/','Dashboard','inbox'),('balances','/balances','Purchase orders','wallet'),('imports','/imports','Data Import','database')] %}
+<div class="side-label">{{'Finance controller' if actor=='Finance Manager' else 'Accounts payable'}}</div>
+<nav>{% for id,url,title,ic in [('queue','/','Manager console' if actor=='Finance Manager' else 'Dashboard','inbox'),('balances','/balances','Purchase orders','wallet'),('imports','/imports','Data Import','database')] %}
 <a title="{{title}}" class="{{'current' if page==id or (r and id=='queue')}}" href="{{url}}">{{icon(ic,18)}}<span>{{title}}</span></a>{% endfor %}</nav>
 <div class="profile"><b>{{'FM' if actor=='Finance Manager' else 'AP'}}</b><span>{{display_role}}<small><a class="profile-switch" href="/auth?next={{current_path or '/'}}">Switch user</a></small></span></div></aside>
 <div class="shell"><header><div class="flex items-center gap-3 min-w-0">{{icon('building-2',17)}}<span class="truncate workspace" title="{{s.dataset}}">{{"AP inbox · " if central}}{{s.dataset}}</span><span class="version">v{{s.version}}</span></div>
-{# Single AP account: removed the Switch to manager / AP executive toggle from the top bar. #}
-<div class="flex items-center gap-3"><a class="role-switch-pill {{'is-manager' if actor=='Finance Manager' else ''}}" href="/auth?next={{current_path or '/'}}" title="Switch between AP Executive and Finance Manager">{{'FM' if actor=='Finance Manager' else 'AP'}} &middot; {{display_role}}</a><span class="reader">{{icon('sparkles',14)}}{{ai}}</span><button class="{{'secondary' if r else 'primary'}}" data-upload>{{icon('plus',16)}} Upload Invoice</button></div></header>
-<main id="main">{% if r %}{% include 'review.html' %}{% elif page=='queue' %}{% include 'queue.html' %}{% else %}{% include 'records.html' %}{% endif %}</main></div>
+{# Route Finance Manager header CTA to ERP export instead of AP invoice upload. #}
+<div class="flex items-center gap-3"><a class="role-switch-pill {{'is-manager' if actor=='Finance Manager' else ''}}" href="/auth?next={{current_path or '/'}}" title="Switch between AP Executive and Finance Manager">{{'FM' if actor=='Finance Manager' else 'AP'}} &middot; {{display_role}}</a><span class="reader">{{icon('sparkles',14)}}{{ai}}</span>{% if actor=='Finance Manager' %}<a class="secondary" href="/erp/csv">{{icon('download',15)}} Export ERP CSV</a>{% else %}<button class="{{'secondary' if r else 'primary'}}" data-upload>{{icon('plus',16)}} Upload Invoice</button>{% endif %}</div></header>
+<main id="main">{% if r %}{% include 'review.html' %}{% elif page=='queue' and actor=='Finance Manager' %}{% include 'manager_queue.html' %}{% elif page=='queue' %}{% include 'queue.html' %}{% else %}{% include 'records.html' %}{% endif %}</main></div>
 <form id="upload" enctype="multipart/form-data" action="/uploads" method="post" hidden>{{hidden()}}<input type="file" name="files" multiple accept=".pdf,application/pdf"></form>
 <div role="status" id="notice" hidden></div>
 </body></html>

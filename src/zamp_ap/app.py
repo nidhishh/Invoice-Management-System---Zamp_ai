@@ -307,7 +307,9 @@ def view(request:Request,rid:str=''):
     ]
     next_ready=next((a for a in runs if a['id'] in ready_queue_ids and (not r or a['id']!=r['id'])),None)
     can_approve=bool(r and r['status']=='Ready' and (routes[rid]==actor or (actor=='Finance Manager' and routes[rid]=='AP executive')))
-    return HTMLResponse(env.get_template('desk.html').render(work=work,board=dashboard.summary(runs, work) if page=='queue' else None,human_only=worker.human_only(),policy=worker.policy(s),display_role=display_role,
+    # Compute the dedicated Finance Manager view model only when viewing '/' as Finance Manager.
+    mgr=dashboard.manager_summary(s,runs,work,routes,worker.policy(s)) if (page=='queue' and actor=='Finance Manager') else None
+    return HTMLResponse(env.get_template('desk.html').render(work=work,board=dashboard.summary(runs, work) if page=='queue' else None,mgr=mgr,human_only=worker.human_only(),policy=worker.policy(s),display_role=display_role,
         order_lines=orders.overview(s['data'],s['posted'],runs,po) if page=='balances' else None,
         impact=worker.impact(runs,work),task=work[rid] if r else {},can_approve=can_approve,routes=routes,owned=owned,actor=actor,next_run=next_run,
         ready_queue_ids=ready_queue_ids,next_ready=next_ready,current_path=request.url.path,changed=request.query_params.get('changed'),s=s,r=r,runs=runs,
@@ -789,6 +791,8 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
                 except ValueError: raise HTTPException(422,'Use whole rupees')
                 require(0<=high<=10**10,'Check approval threshold')
                 p['finance']=high
+                # Record policy limit changes in the governance feed for executive visibility.
+                s.setdefault('interventions',[]).append(dict(run='',claim='',actor='Finance Manager',action='policy',detail=f'AP limit set to ₹{high:,}',time=now()))
             else:
                 if sid==sources.CENTRAL or worker.human_only(): raise HTTPException(403,'Approval settings are locked by the workspace configuration.')
                 try:
@@ -805,6 +809,16 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             note=f.get('reason','').strip() or 'Escalated by AP for Finance Manager review.'
             r['manager_escalated']=dict(by=reviewer,time=now(),reason=note)
             r['events'].append([now(),f"{reviewer} escalated to Finance Manager · {note}"])
+        elif action=='return-to-ap' and rid:
+            # Two-way Maker-Checker loop: Finance Manager returns an escalated exception to AP with guidance.
+            if role(request)!='Finance Manager':
+                raise HTTPException(403,'Finance Manager role required')
+            require(r['status']=='Needs review' and not r.get('child') and r.get('manager_escalated'),
+                    'Only an escalated invoice can be returned to AP')
+            require(reason,'Enter guidance for AP before returning this invoice')
+            r.pop('manager_escalated',None)
+            r['manager_note']=dict(actor='Finance Manager',time=now(),note=reason)
+            r['events'].append([now(),f'Finance Manager returned to AP · {reason}'])
         elif action=='example-link' and not rid:
             require(sid!=sources.CENTRAL and s['dataset']=='Synthetic procurement','Demo workspace only')
             from zamp_ap.samples import invoice
@@ -1203,6 +1217,8 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
                     url='/?'+urlencode(qp)
             else:
                 url='/runs/'+rid
+        elif action=='return-to-ap' and f.get('origin')=='manager':
+            url='/'
         else:
             url='/runs/'+rid if rid else '/'
         s['requests'][key]=[sig,url]
