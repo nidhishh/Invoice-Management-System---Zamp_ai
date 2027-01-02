@@ -215,8 +215,8 @@
       </div>
     </section>
 
-    {# Right Oversight Rail: supplier exposure rollup + recent Maker-Checker governance feed. #}
-    <aside class="mgr-rail" aria-label="Oversight rail">
+    {# Right Oversight Rail: use div+role="complementary" because global CSS targets bare <aside> as the fixed left nav bar. #}
+    <div class="mgr-rail" role="complementary" aria-label="Oversight rail">
       <section class="card mgr-rail-card">
         <div class="mgr-rail-head">
           <h2>Vendor Exposure &amp; Risk Watch</h2>
@@ -263,7 +263,7 @@
         <p class="mgr-rail-empty">Approvals, escalations, returns, and limit changes are logged here.</p>
         {% endif %}
       </section>
-    </aside>
+    </div>
   </div>
 </div>
 

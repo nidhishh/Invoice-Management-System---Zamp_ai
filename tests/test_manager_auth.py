@@ -141,6 +141,8 @@ class ManagerAuthTests(unittest.TestCase):
         self.assertIn('Vendor Exposure &amp; Risk Watch', mgr_dash.text)
         self.assertIn('Update limit', mgr_dash.text)
         self.assertNotIn('Drop invoice PDFs here', mgr_dash.text)
+        # Only the global left navigation sidebar should use <aside> (avoid fixed-sidebar CSS collision).
+        self.assertEqual(mgr_dash.text.count('<aside'), 1)
 
         # Manager returns the escalated bill back to AP with guidance note.
         ret = self.flow.c.post(
