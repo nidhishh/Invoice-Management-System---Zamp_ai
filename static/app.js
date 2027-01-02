@@ -733,48 +733,29 @@ function showRecordedApproval() {
 // DATA IMPORT: 2-STEP AUTO-VALIDATE PREVIEW -> EXPLICIT CONFIRM & IMPORT
 // Fully delegated on document so replacing #main after import #1 never breaks import #2.
 // =============================================================================
-const IMPORT_TABLE_LABELS = {
-  Vendors: 'Suppliers',
-  PO_Lines: 'Purchase Orders',
-  Receipts: 'Goods Receipts',
-  Prior_Approvals: 'Prior Approvals',
-  Terms: 'Contract Terms',
-  Advances: 'Advances',
-};
-const IMPORT_ENGINE_LABELS = {
-  'Canonical Importer (exact schema)': 'Exact template match',
-  'Deterministic Sheet Mapper': 'Automatic column match',
-  'Gemini Schema Agent': 'AI column match',
-  'Gemini Schema Agent (self-corrected)': 'AI column match (verified)',
-};
 const IMPORT_JUNK_NAMES = new Set(['desktop.ini', '.ds_store', 'thumbs.db']);
-let stagedImport = null;
 
 function importEls() {
   return {
     status: $('#import-status'),
     error: $('#import-error'),
-    preview: $('#import-preview'),
   };
 }
 
 function resetImportPreview(clearInputs = false) {
-  stagedImport = null;
-  const { status, error, preview } = importEls();
+  const { status, error } = importEls();
   if (status) { status.hidden = true; status.textContent = ''; }
   if (error) { error.hidden = true; error.replaceChildren(); }
-  if (preview) { preview.hidden = true; preview.replaceChildren(); }
   if (clearInputs) all('[data-import-input]').forEach(inp => { inp.value = ''; });
 }
 
 function showImportError(message) {
-  const { status, error, preview } = importEls();
+  const { status, error } = importEls();
   if (status) { status.hidden = true; status.textContent = ''; }
-  if (preview) { preview.hidden = true; preview.replaceChildren(); }
   if (!error) return notify(message);
   error.replaceChildren();
   const title = document.createElement('strong');
-  title.textContent = 'Could not validate selected files';
+  title.textContent = 'Could not import selected files';
   const body = document.createElement('div');
   body.textContent = message;
   const link = document.createElement('a');
@@ -846,91 +827,8 @@ function filterImportFiles(entries) {
   return { valid, junkNames };
 }
 
-// Render dry-run preview strictly via DOM APIs (textContent) to prevent XSS from untrusted Excel headers.
-function renderImportPreview(payload, junkNames) {
-  const { status, error, preview } = importEls();
-  if (status) { status.hidden = true; status.textContent = ''; }
-  if (error) { error.hidden = true; error.replaceChildren(); }
-  if (!preview) return;
-  preview.replaceChildren();
-
-  const rep = payload.report || {};
-  const repl = payload.replacing || {};
-
-  const head = document.createElement('div');
-  head.className = 'import-preview-head';
-  const headLeft = document.createElement('div');
-  const strong = document.createElement('strong');
-  strong.textContent = `Ready to import ${(rep.mapped || []).length} sheet(s)`;
-  const sub = document.createElement('p');
-  sub.textContent = IMPORT_ENGINE_LABELS[rep.engine] || rep.engine || 'Validated';
-  headLeft.append(strong, sub);
-  head.append(headLeft);
-
-  const replaceBanner = document.createElement('div');
-  replaceBanner.className = 'import-preview-replace';
-  const repStrong = document.createElement('b');
-  repStrong.textContent = `Will replace "${repl.dataset || 'current dataset'}"`;
-  const repSpan = document.createElement('span');
-  repSpan.textContent = ` (${repl.suppliers || 0} suppliers · ${repl.po_lines || 0} purchase orders · ${repl.receipts || 0} goods receipts). Existing invoice approvals carry forward.`;
-  replaceBanner.append(repStrong, repSpan);
-
-  const list = document.createElement('div');
-  list.className = 'import-preview-tables';
-  for (const m of (rep.mapped || [])) {
-    const row = document.createElement('div');
-    row.className = 'import-preview-row';
-    const top = document.createElement('div');
-    top.className = 'import-preview-row-top';
-    const nameEl = document.createElement('b');
-    const friendlyTarget = IMPORT_TABLE_LABELS[m.target] || m.target;
-    nameEl.textContent = `${m.tab} → ${friendlyTarget}`;
-    const countEl = document.createElement('span');
-    countEl.textContent = `${m.rows} row(s)`;
-    top.append(nameEl, countEl);
-    row.append(top);
-
-    if (m.column_pairs && m.column_pairs.length) {
-      const chips = document.createElement('div');
-      chips.className = 'import-preview-chips';
-      for (const pair of m.column_pairs) {
-        const chip = document.createElement('span');
-        chip.textContent = `"${pair.raw}" → ${pair.target.replace(/_/g, ' ')}`;
-        chips.append(chip);
-      }
-      row.append(chips);
-    }
-    list.append(row);
-  }
-
-  const meta = document.createElement('div');
-  meta.className = 'import-preview-meta';
-  const parts = [];
-  if (rep.skipped_count) parts.push(`${rep.skipped_count} cancelled/summary row(s) will be skipped`);
-  if (rep.ignored_count) parts.push(`${rep.ignored_count} unrelated sheet(s) ignored`);
-  if (junkNames.length) parts.push(`${junkNames.length} temp/system file(s) skipped (${junkNames.slice(0, 3).join(', ')})`);
-  meta.textContent = parts.length ? parts.join(' · ') : 'All rows passed balance and schema validation.';
-
-  const actions = document.createElement('div');
-  actions.className = 'import-preview-actions';
-  const confirmBtn = document.createElement('button');
-  confirmBtn.type = 'button';
-  confirmBtn.className = 'btn-confirm-import';
-  confirmBtn.setAttribute('data-import-confirm', '');
-  confirmBtn.textContent = 'Confirm & Import';
-  const cancelBtn = document.createElement('button');
-  cancelBtn.type = 'button';
-  cancelBtn.className = 'btn-cancel-import';
-  cancelBtn.setAttribute('data-import-cancel', '');
-  cancelBtn.textContent = 'Cancel';
-  actions.append(confirmBtn, cancelBtn);
-
-  preview.append(head, replaceBanner, list, meta, actions);
-  preview.hidden = false;
-  confirmBtn.focus();
-}
-
-async function previewImportFiles(form, rawEntries) {
+// Direct 1-step spreadsheet import: filter junk locally, POST /imports immediately, then refresh report.
+async function directImportFiles(form, rawEntries) {
   if (!form || !rawEntries.length) return;
   const { valid, junkNames } = filterImportFiles(rawEntries);
   if (!valid.length) {
@@ -947,51 +845,20 @@ async function previewImportFiles(form, rawEntries) {
     return showImportError('Selected spreadsheets exceed the 12 MB upload limit.');
   }
 
-  const { status, error, preview } = importEls();
+  const { status, error } = importEls();
   if (error) { error.hidden = true; error.replaceChildren(); }
-  if (preview) { preview.hidden = true; preview.replaceChildren(); }
   if (status) {
-    status.textContent = `Validating ${valid.length} spreadsheet(s)...`;
+    const skippedNote = junkNames.length ? ` (${junkNames.length} non-sheet file(s) skipped)` : '';
+    status.textContent = `Importing ${valid.length} spreadsheet(s)${skippedNote}...`;
     status.hidden = false;
   }
 
   const csrf = $('input[name="csrf"]', form)?.value || '';
-  const fd = new FormData();
-  fd.append('csrf', csrf);
-  fd.append('key', 'preview-' + Date.now());
-  for (const item of valid) fd.append('files', item.file, item.path);
-
-  try {
-    const res = await fetch('/imports/preview', {
-      method: 'POST',
-      body: fd,
-      headers: { Accept: 'application/json' },
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      resetImportPreview(true);
-      return showImportError(data.detail || 'Validation failed. Please check the spreadsheet columns.');
-    }
-    stagedImport = { form, files: valid, junkNames };
-    renderImportPreview(data, junkNames);
-  } catch {
-    resetImportPreview(true);
-    showImportError('Could not reach the server to validate your files. Please try again.');
-  }
-}
-
-async function confirmStagedImport(btn) {
-  if (!stagedImport || !stagedImport.files.length) return;
-  const activeForm = $('[data-import-form]') || stagedImport.form;
-  const csrf = $('input[name="csrf"]', activeForm)?.value || '';
   const reqKey = (window.crypto?.randomUUID ? window.crypto.randomUUID() : String(Date.now()) + '-' + Math.random().toString(16).slice(2));
-
-  btn.disabled = true;
-  btn.textContent = 'Importing...';
   const fd = new FormData();
   fd.append('csrf', csrf);
   fd.append('key', reqKey);
-  for (const item of stagedImport.files) fd.append('files', item.file, item.path);
+  for (const item of valid) fd.append('files', item.file, item.path);
 
   let commitData;
   try {
@@ -1002,18 +869,15 @@ async function confirmStagedImport(btn) {
     });
     commitData = await res.json().catch(() => ({}));
     if (!res.ok) {
-      btn.disabled = false;
-      btn.textContent = 'Confirm & Import';
-      return showImportError(commitData.detail || 'Import could not be saved.');
+      resetImportPreview(true);
+      return showImportError(commitData.detail || 'Import could not be saved. Please check the spreadsheet columns.');
     }
   } catch {
-    btn.disabled = false;
-    btn.textContent = 'Confirm & Import';
+    resetImportPreview(true);
     return showImportError('Network error before import completed. Your existing data was not changed.');
   }
 
-  // POST /imports succeeded! Keep UI refresh in a separate try/catch so a refresh hiccup never claims the import failed.
-  stagedImport = null;
+  // POST /imports succeeded! Refresh #main and <header> separately so a UI hiccup never reports failure.
   const msg = `Imported ${commitData.mapped || 0} sheet(s)` + (commitData.skipped ? ` · ${commitData.skipped} row(s) skipped` : '');
   try {
     const pageRes = await fetch('/imports', { cache: 'no-store' });
@@ -1022,25 +886,17 @@ async function confirmStagedImport(btn) {
     const nextMain = $('#main', updated);
     if (!nextMain) throw new Error('Missing main');
     $('#main').replaceChildren(...nextMain.childNodes);
-    // Sync the global top header bar as well so the active dataset name and version update immediately.
     if ($('header') && $('header', updated)) $('header').replaceWith($('header', updated));
     notify(msg);
     $('#last-import-report')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch {
-    notify(msg + '. Reloading to display the updated report...');
+    notify(msg + '. Reloading...');
     location.assign('/imports');
   }
 }
 
-// Delegated Data Import interactions: click/keyboard browse, file/folder picker change, drag/drop, Confirm & Cancel.
+// Delegated Data Import interactions: click/keyboard browse, file/folder picker change, drag/drop (direct 1-step import).
 document.addEventListener('click', e => {
-  const confirmBtn = e.target.closest('[data-import-confirm]');
-  if (confirmBtn) return confirmStagedImport(confirmBtn);
-  if (e.target.closest('[data-import-cancel]')) {
-    resetImportPreview(true);
-    notify('Import cancelled. Existing records were not changed.');
-    return;
-  }
   const zone = e.target.closest('[data-import-dropzone]');
   if (zone && !e.target.matches('input[type="file"]')) {
     const input = $('[data-import-input]', zone);
@@ -1065,7 +921,7 @@ document.addEventListener('change', e => {
     file,
     path: file.webkitRelativePath || file.name,
   }));
-  if (picked.length) previewImportFiles(form, picked);
+  if (picked.length) directImportFiles(form, picked);
 });
 
 document.addEventListener('dragover', e => {
@@ -1088,7 +944,7 @@ document.addEventListener('drop', async e => {
   zone.classList.remove('drag');
   const form = zone.closest('[data-import-form]');
   const entries = await collectDroppedFiles(e.dataTransfer);
-  if (entries.length) previewImportFiles(form, entries);
+  if (entries.length) directImportFiles(form, entries);
 });
 
 const connectionAlert = $('#connection-alert');

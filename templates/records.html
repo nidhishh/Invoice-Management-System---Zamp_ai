@@ -17,7 +17,7 @@
 <span>{{s.data.Vendors|length}} suppliers &middot; {{s.data.PO_Lines|length}} purchase orders &middot; {{s.data.Receipts|length}} goods receipts</span>
 </div>
 </div>
-<p>Upload your supplier, purchase order, and receipt spreadsheets. Clean templates and messy department folders both work &mdash; we validate and show a preview before replacing your current records.</p>
+<p>Upload your supplier, purchase order, and receipt spreadsheets. Clean templates and messy department folders both import directly.</p>
 </div>
 
 {# Show live connections at top ONLY once signed into the central operator workspace; keep visitor sign-in tucked cleanly below the drop bay. #}
@@ -43,7 +43,7 @@
 <div class="import-dropzone" tabindex="0" role="button" data-import-dropzone="files" aria-label="Drop Excel or CSV files here, or press Enter to browse" aria-describedby="import-hint-files">
 <span class="import-drop-ico" aria-hidden="true">{{icon('file-up',22)}}</span>
 <strong>Drop Excel or CSV files here, or click to browse</strong>
-<span class="import-drop-sub">Select one or more <span class="mono">.xlsx</span> / <span class="mono">.csv</span> files. Validation runs automatically before anything changes.</span>
+<span class="import-drop-sub">Select one or more <span class="mono">.xlsx</span> / <span class="mono">.csv</span> files to import directly.</span>
 <input type="file" required name="files" multiple accept=".xlsx,.csv" data-import-input="files" tabindex="-1">
 </div>
 <p class="import-hint" id="import-hint-files">Existing invoice approvals carry forward automatically. System/temp files (<span class="mono">~$*</span>, <span class="mono">desktop.ini</span>) are skipped.</p>
@@ -58,7 +58,7 @@
 <span class="import-drop-sub">Unrelated spreadsheets, temp locks, summary totals, and cancelled rows are filtered out and shown in preview.</span>
 <input type="file" required name="files" webkitdirectory directory multiple data-import-input="folder" tabindex="-1">
 </div>
-<p class="import-hint" id="import-hint-folder">Nothing is overwritten until you review the detected columns and click <b>Confirm &amp; Import</b>.</p>
+<p class="import-hint" id="import-hint-folder">Invalid files are rejected before anything changes; existing approvals carry forward.</p>
 <button class="secondary import-manual-btn" type="submit" data-import-manual>{{icon('files')}} Scan folder &amp; import</button>
 </form>
 </div>
@@ -83,8 +83,7 @@
 {% if not central %}<a href="/samples/procurement-advances.xlsx">Sample workbook with advances</a><a href="/samples/INV-57-advance.pdf">Sample INV-57 PDF</a>{% endif %}
 </div>
 </div>
-{# Full-width dry-run preview card spans across both columns of the drop bay so multi-sheet previews leave zero empty column gap. #}
-{% if not linked %}<div id="import-preview" class="import-preview" hidden></div>{% endif %}
+{# Direct 1-step import: preview overlay removed; results appear straight in Last import report below. #}
 </div>
 </section>
 
