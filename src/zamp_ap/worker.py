@@ -15,6 +15,10 @@ def human_only():
 
 def policy(s):
     p={**DEFAULTS,**s.get('policy',{})}
+    # Respect optional AP_APPROVAL_LIMIT_INR env default for the AP -> Finance Manager threshold.
+    env_cap=os.getenv('AP_APPROVAL_LIMIT_INR','').strip()
+    if 'finance' not in s.get('policy',{}) and env_cap.isdigit():
+        p['finance']=int(env_cap)
     if human_only(): p['strict']=True
     return p
 
@@ -29,8 +33,8 @@ def gross(r):
     except (ArithmeticError,ValueError): return 0
 
 def authority(s,r):
-    # Single unified AP account approves all amounts (no separate Finance Approver split).
-    return 'AP'
+    # Maker-Checker routing: Ready bills above the AP limit route to Finance Manager.
+    return 'Finance Manager' if gross(r)>policy(s)['finance']*100 else 'AP executive'
 
 def eligible(s,r):
     p=policy(s)
@@ -163,13 +167,16 @@ def route(s,r,role):
         bucket='Waiting'
         act='Monitor receipt'
     elif waiting: owner=follow.get('to','Supplier'); bucket='Waiting'; act='Await '+owner.lower()
+    elif st=='Needs review' and r.get('manager_escalated'):
+        owner='Finance Manager'
+        act='Manager review'
     elif st=='Needs review' and r.get('internal_assignment'): owner=target
     elif st=='Processing': bucket=act='Processing'
     elif st=='Failed': act='Retry now' if r.get('next_retry_at') else 'Retry reading'
     elif st=='Ready' and not r.get('competition'):
         owner=authority(s,r)
         bucket='Ready'
-        act='Review corrected invoice' if r.get('parent') else 'Approve > INR '+format(policy(s)['limit'],',') if not policy(s)['strict'] and gross(r)>policy(s)['limit']*100 else 'Confirm invoice'
+        act='Review corrected invoice' if r.get('parent') else ('Approve > INR '+format(policy(s)['finance'],',') if owner=='Finance Manager' else 'Confirm invoice')
     elif st not in ('Needs review','Ready'):
         bucket='Ready for ERP' if st=='Approved' else st
         act={'Approved':'View posting','Duplicate blocked':'View original'}.get(st,'View decision')

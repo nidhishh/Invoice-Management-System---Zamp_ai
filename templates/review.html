@@ -178,15 +178,19 @@ All {{resolved.requested}} billed units are covered. Your approval is still requ
 {% elif r.status=='Superseded' %}<h3>Superseded</h3><p>See the next revision for the current readings.</p>
 {% elif r.status=='Ready' %}
 {% if r.competition %}<h3>Check the other claims first</h3><p>Together, these invoices exceed the remaining balance.</p>
+{% elif not can_approve and routes[r.id]=='Finance Manager' %}
+<h3>Requires Finance Manager approval</h3>
+<p>This invoice exceeds the AP limit of &#8377;{{'{:,}'.format(policy.finance)}}. <a class="link" href="/auth?next=/runs/{{r.id}}">Switch to Finance Manager</a> to sign off.</p>
 {% else %}<h3>{{'Within the allowed limits' if priced|selectattr('delta')|list else 'Order and receipt checks passed'}}</h3><p>
 {% if priced|length==1 and priced[0].delta==0 %}{% set row=priced[0] %}The supplier billed {{amount(row.net_rate)}} per unit before GST, exactly what {{row.po}} allows. Receipt {{row.receipt}} covers all {{row.qty}} units billed.
 {% elif priced|selectattr('delta')|list %}The prices fall within the allowed limits, and the receipts cover the quantities billed.
 {% else %}The quantities and prices match the orders and receipts. The amount due is {{cash(r.due_paise)}}.{% endif %}</p>{% endif %}
 {% if not r.competition %}
+{% if r.get('manager_escalated') %}<p><span class="manager-escalate-tag">Escalated</span> {{r.manager_escalated.reason}}</p>{% endif %}
 <p>Supplier verified. No duplicate claim found.
 {% if r.advances %}After deducting {{cash(r.advances|sum(attribute='paise'))}} in advances, {{cash(r.due_paise)}} remains payable.{% endif %}
 Approval records the invoice for export. It does not send payment.</p>
-{% if actor=='AP executive' %}<button type="button" class="link" data-verify-fields>Check or correct a reading</button>{% endif %}
+{% if actor=='AP executive' and can_approve %}<button type="button" class="link" data-verify-fields>Check or correct a reading</button>{% endif %}
 {% endif %}
 {% elif r.status=='Needs review' and source_missing %}
 <h3>Procurement records unavailable</h3>
@@ -571,6 +575,12 @@ Approval records the invoice for export. It does not send payment.</p>
 {% if r.recovery_steps %}<details class="card pad"><summary>Document recovery</summary>
 {% for step in r.recovery_steps %}<p>{{step.tool|replace('_',' ')|capitalize}} &middot; {{step.result}}{% if step.changed %} &middot; {{step.changed|join(', ')}}{% endif %}</p>{% endfor %}</details>{% endif %}
 <details id="more" class="review-details"><summary>Details</summary>
+{% if r.status=='Needs review' and not r.child and actor=='AP executive' and not r.get('manager_escalated') and not is_suspended_verdict %}
+<form class="card pad stack" method="post" action="/claims/{{r.id}}/escalate-manager">{{hidden(r)}}
+<div class="row"><h3>Escalate to Finance Manager</h3><small>Moves into Manager inbox</small></div>
+<input type="text" name="reason" placeholder="Reason for escalation (optional)">
+<button class="secondary" type="submit">Escalate to Manager</button>
+</form>{% endif %}
 {% include 'response.html' %}
 {% include 'correspondence.html' %}
 {% if (r.status=='Rejected' or r.requested or (task.waiting and r.followup and r.followup.to=='Supplier')) and not r.child %}<form class="card pad stack" method="post" enctype="multipart/form-data" action="/claims/{{r.id}}/revisions">{{hidden(r)}}<h3>Linked replacement</h3><input type="file" name="files" required accept=".pdf"><button class="secondary">Review replacement</button></form>{% endif %}

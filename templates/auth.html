@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Choose role · PayProof</title>
+  <link rel="preload" href="/static/Inter-Latin-Variable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap">
+  <link rel="stylesheet" href="{{asset('app.css')}}">
+  <link rel="stylesheet" href="{{asset('optical.css')}}">
+</head>
+<body class="auth-body">
+  <header class="auth-topbar">
+    <a class="brand auth-brand" href="/" aria-label="PayProof home">
+      <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">
+        <path fill-rule="evenodd" d="M16 2L28 6.2V15.4C28 22.8 22.9 28.4 16 30.5C9.1 28.4 4 22.8 4 15.4V6.2L16 2ZM16 4.4L6.3 7.8V15.4C6.3 21.4 10.4 26.1 16 28C21.6 26.1 25.7 21.4 25.7 15.4V7.8L16 4.4Z"/>
+        <path fill-rule="evenodd" d="M9.5 8.5H15.8C18.1 8.5 19.6 10 19.6 12.4C19.6 14.8 18.1 16.3 15.8 16.3H12.2V22H9.5V8.5ZM12.2 10.9V13.9H15.5C16.4 13.9 17 13.3 17 12.4C17 11.5 16.4 10.9 15.5 10.9H12.2Z"/>
+        <path d="M13.8 19.8L15.4 18.2L17.4 20.1L21.8 15.6L23.4 17.2L17.4 23.3L13.8 19.8Z"/>
+      </svg>
+      <span>PayProof</span>
+    </a>
+    <a class="link" href="{{next_url}}">Back to workspace</a>
+  </header>
+
+  <main class="auth-shell">
+    <div class="auth-head">
+      <span class="auth-eyebrow">Workspace access</span>
+      <h1>Choose your workspace role</h1>
+      <p>Select a role to continue &mdash; no password required. Switch anytime from the sidebar or header.</p>
+    </div>
+
+    <div class="auth-card-grid">
+      <form class="auth-role-card {{'is-current' if current_role=='AP executive' else ''}}" method="post" action="/auth-login">
+        <input type="hidden" name="csrf" value="{{csrf}}">
+        <input type="hidden" name="key" value="{{uid()}}">
+        <input type="hidden" name="next" value="{{next_url}}">
+        <input type="hidden" name="role" value="AP executive">
+        <div class="auth-card-top">
+          <span class="auth-avatar">AP</span>
+          {% if current_role=='AP executive' %}<span class="auth-current-pill">Current role</span>{% endif %}
+        </div>
+        <h2>AP Executive</h2>
+        <p>Intake &amp; verify invoices, follow up with suppliers, and approve ready bills up to <strong class="mono">&#8377;{{'{:,}'.format(cap)}}</strong>.</p>
+        <button type="submit" class="primary auth-submit">Continue as AP Executive</button>
+      </form>
+
+      <form class="auth-role-card {{'is-current' if current_role=='Finance Manager' else ''}}" method="post" action="/auth-login">
+        <input type="hidden" name="csrf" value="{{csrf}}">
+        <input type="hidden" name="key" value="{{uid()}}">
+        <input type="hidden" name="next" value="{{next_url}}">
+        <input type="hidden" name="role" value="Finance Manager">
+        <div class="auth-card-top">
+          <span class="auth-avatar is-manager">FM</span>
+          {% if current_role=='Finance Manager' %}<span class="auth-current-pill">Current role</span>{% endif %}
+        </div>
+        <h2>Finance Manager</h2>
+        <p>Sign off high-value bills above <strong class="mono">&#8377;{{'{:,}'.format(cap)}}</strong>, review escalations, set approval limits, and export ERP batches.</p>
+        <button type="submit" class="primary auth-submit is-manager">Continue as Finance Manager</button>
+      </form>
+    </div>
+  </main>
+</body>
+</html>

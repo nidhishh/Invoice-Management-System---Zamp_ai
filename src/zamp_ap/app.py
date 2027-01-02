@@ -81,14 +81,14 @@ def credentials():
     return {'AP executive':os.getenv('AP_ACCESS_TOKEN','')}
 
 def role(req):
-    # Always resolve signed-in operators to the single AP executive account.
-    return 'AP executive'
+    # Support 1-click role switching between AP executive and Finance Manager via session.
+    return 'Finance Manager' if req.session.get('role')=='Finance Manager' else 'AP executive'
 
 def approval_route(r,central,s):
-    # Any Ready invoice without a pending follow-up routes straight to the single AP account regardless of amount.
+    # Route Ready invoices above the AP approval limit to Finance Manager (Maker-Checker).
     if r['status']!='Ready': return ''
     if r.get('requested') or r.get('followup',{}).get('state')=='dispatched': return 'Waiting'
-    return 'AP executive'
+    return worker.authority(s,r)
 
 def source_guard(s,sid):
     if sid!=sources.CENTRAL: return
@@ -107,7 +107,8 @@ def export_erp(request:Request,fmt:str):
 
 def session(req):
     req.session.setdefault('csrf',uid())
-    token=credentials().get(role(req))
+    # Validate operator token against AP_ACCESS_TOKEN regardless of active AP/Manager role so switching preserves Central Workspace.
+    token=os.getenv('AP_ACCESS_TOKEN','')
     if central_enabled() and token and secrets.compare_digest(req.session.get('operator',''),digest(token.encode())):
         return sources.CENTRAL
     return req.session.setdefault('space',uid())
@@ -190,6 +191,21 @@ def queue_status(request:Request):
     with workspace(session(request)) as (s,_):
         return {'version':queue_version(s)}
 
+@app.get('/auth')
+def auth_page(request:Request):
+    # Zero-token 1-click role picker allowing instant switching between AP Executive and Finance Manager.
+    sid=session(request)
+    raw_next=str(request.query_params.get('next') or '/').strip()
+    next_url=raw_next if (raw_next.startswith('/') and not raw_next.startswith('//')) else '/'
+    with workspace(sid) as (s,_):
+        cap=worker.policy(s)['finance']
+    return HTMLResponse(env.get_template('auth.html').render(
+        csrf=request.session['csrf'],
+        current_role=role(request),
+        cap=cap,
+        next_url=next_url,
+    ),headers={'Cache-Control':'no-store'})
+
 @app.get('/balances')
 @app.get('/imports')
 @app.get('/')
@@ -224,9 +240,9 @@ def view(request:Request,rid:str=''):
         badge='Tesseract OCR' if reader.find_tesseract() else 'Local Fallback'
     runs=sorted(s['runs'].values(),key=lambda item: {'Failed':0,'Needs review':1,'Ready':2,'Processing':3}.get(item['status'],4))
     routes={a['id']:approval_route(a,sid==sources.CENTRAL,s) for a in runs}
-    # Single-account model: all workspace actions and approvals belong to the unified AP account.
-    actor='AP executive'
-    display_role='AP'
+    # Resolve active workspace role (AP executive or Finance Manager) from session.
+    actor=role(request)
+    display_role='Finance Manager' if actor=='Finance Manager' else 'AP Executive'
     work={a['id']:worker.route(s,a,display_role) for a in runs}
     for job in runs:
         route=routes[job['id']]
@@ -242,8 +258,13 @@ def view(request:Request,rid:str=''):
                 # Preserve fresh deterministic internal_assignment reasons (e.g. conflicting POs) instead of overwriting with stale-cache notice.
                 item.update(why='Evidence changed. Refresh the recommendation.')
         if route:
-            item.update(mine=route==actor,owner='AP' if route=='AP executive' else route)
+            can_sign=route==actor or (actor=='Finance Manager' and route=='AP executive')
+            item.update(mine=(route==actor),can_sign=can_sign,owner='AP' if route=='AP executive' else route)
             if route=='Waiting': item.update(bucket='Waiting',waiting=True,action='Check response')
+        if actor=='Finance Manager' and job.get('manager_escalated') and job['status']=='Needs review':
+            item.update(mine=True,owner='Finance Manager')
+        elif actor=='AP executive' and job.get('manager_escalated') and job['status']=='Needs review':
+            item.update(owner='Finance Manager')
         item['excess']=sum(max(0,x.get('gross_delta',0)) for x in job.get('comparison',[])) if job.get('verified_overcharge') else 0
         item['summary']={'Ready':'Matched within policy','Failed':'Reading failed','Processing':'Checking PDF',
                          'Duplicate blocked':'Previously approved','Approved':'Recorded for export',
@@ -277,13 +298,19 @@ def view(request:Request,rid:str=''):
     owned={a['id'] for a in runs if work[a['id']]['mine']}
     runs.sort(key=lambda a:(a['id'] not in owned,work[a['id']]['bucket']!='Ready'))
     next_run=next((item for item in runs if item!=r and item['id'] in owned),None)
-    # Track eligible Ready invoices (no contention) for continuous individual approval from Dashboard or Review.
-    ready_queue_ids=[a['id'] for a in runs if work[a['id']]['bucket']=='Ready' and work[a['id']]['mine'] and routes[a['id']]==actor and not a.get('competition')]
+    # Track eligible Ready invoices (no contention) that the active role is authorized to approve.
+    ready_queue_ids=[
+        a['id'] for a in runs
+        if work[a['id']]['bucket']=='Ready'
+        and (routes[a['id']]==actor or (actor=='Finance Manager' and routes[a['id']]=='AP executive'))
+        and not a.get('competition')
+    ]
     next_ready=next((a for a in runs if a['id'] in ready_queue_ids and (not r or a['id']!=r['id'])),None)
+    can_approve=bool(r and r['status']=='Ready' and (routes[rid]==actor or (actor=='Finance Manager' and routes[rid]=='AP executive')))
     return HTMLResponse(env.get_template('desk.html').render(work=work,board=dashboard.summary(runs, work) if page=='queue' else None,human_only=worker.human_only(),policy=worker.policy(s),display_role=display_role,
         order_lines=orders.overview(s['data'],s['posted'],runs,po) if page=='balances' else None,
-        impact=worker.impact(runs,work),task=work[rid] if r else {},can_approve=r and routes[rid]==actor,routes=routes,owned=owned,actor=actor,next_run=next_run,
-        ready_queue_ids=ready_queue_ids,next_ready=next_ready,changed=request.query_params.get('changed'),s=s,r=r,runs=runs,
+        impact=worker.impact(runs,work),task=work[rid] if r else {},can_approve=can_approve,routes=routes,owned=owned,actor=actor,next_run=next_run,
+        ready_queue_ids=ready_queue_ids,next_ready=next_ready,current_path=request.url.path,changed=request.query_params.get('changed'),s=s,r=r,runs=runs,
         readiness=release_checks.evidence(s,sources.source_name(),bool(os.getenv('DATABASE_URL')),
             reader.find_tesseract(),gemini_enabled()) if page=='imports' and sid==sources.CENTRAL else {},
         queue_version=queue_version(s),central=sid==sources.CENTRAL,login=central_enabled(),
@@ -616,6 +643,14 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
                 blank['blank_demo']=True
                 blank['policy']={**worker.policy(blank),'strict':True}
         return RedirectResponse('/runs/'+rid if rid else '/',303)
+    if action=='auth-login':
+        # Zero-token 1-click role switch between AP executive and Finance Manager inside the current workspace.
+        chosen=f.get('role','').strip()
+        require(chosen in ('AP executive','Finance Manager'),'Select a valid role.')
+        request.session['role']=chosen
+        raw_next=f.get('next','/').strip()
+        dest=raw_next if (raw_next.startswith('/') and not raw_next.startswith('//')) else '/'
+        return RedirectResponse(dest,303)
     if action=='operator':
         supplied=f.get('token','').encode()
         actor=next((name for name,token in credentials().items() if secrets.compare_digest(supplied,token.encode())),None)
@@ -741,19 +776,35 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
                 refresh(s)
                 if r['status']=='Needs review': background.add_task(investigate,sid,rid,stamp(r))
         elif action=='policy' and not rid:
-            if sid==sources.CENTRAL or worker.human_only(): raise HTTPException(403,'Approval settings are locked by the workspace configuration.')
             p=worker.policy(s)
-            if f.get('toggle'): p['strict']=not p['strict']
+            current_actor=role(request)
+            if f.get('toggle'):
+                if sid==sources.CENTRAL or worker.human_only(): raise HTTPException(403,'Approval settings are locked by the workspace configuration.')
+                p['strict']=not p['strict']
+            elif f.get('finance','').strip() and not f.get('limit','').strip():
+                # Allow Finance Manager to adjust the Maker-Checker AP approval limit even when strict manual mode is locked.
+                if current_actor!='Finance Manager': raise HTTPException(403,'Only Finance Manager can update the AP approval limit.')
+                try:
+                    high=int(f.get('finance',''))
+                except ValueError: raise HTTPException(422,'Use whole rupees')
+                require(0<=high<=10**10,'Check approval threshold')
+                p['finance']=high
             else:
+                if sid==sources.CENTRAL or worker.human_only(): raise HTTPException(403,'Approval settings are locked by the workspace configuration.')
                 try:
                     low=int(f.get('limit',''))
-                    # Keep finance optional since the separate AP manager cap is removed.
                     high=int(f.get('finance','')) if f.get('finance','').strip() else max(low,p['finance'])
                 except ValueError: raise HTTPException(422,'Use whole rupees')
                 require(0<=low<=high<=10**10,'Check approval thresholds')
                 p.update(limit=low,finance=high)
             s['policy']=p
             s.setdefault('policy_history',[]).append([now(),reviewer,p.copy()])
+        elif action=='escalate-manager' and rid:
+            # AP Executive can escalate any open exception directly into the Finance Manager's inbox.
+            require(r['status']=='Needs review' and not r.get('child'),'Only open exceptions can be escalated to Finance Manager.')
+            note=f.get('reason','').strip() or 'Escalated by AP for Finance Manager review.'
+            r['manager_escalated']=dict(by=reviewer,time=now(),reason=note)
+            r['events'].append([now(),f"{reviewer} escalated to Finance Manager · {note}"])
         elif action=='example-link' and not rid:
             require(sid!=sources.CENTRAL and s['dataset']=='Synthetic procurement','Demo workspace only')
             from zamp_ap.samples import invoice
@@ -1095,13 +1146,17 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             if revision['status']=='Needs review': background.add_task(investigate,sid,rid,stamp(revision))
         elif action in ('approve','reject') and rid:
             require(r['status'] in ('Ready','Needs review','Duplicate blocked'),'This review is closed')
+            current_actor=role(request)
             route=approval_route(r,sid==sources.CENTRAL,s)
             if action=='approve':
-                # Single AP account approves every Ready invoice without manager delegation.
-                require(r['status']=='Ready' and r['alloc'] and route=='AP executive','Resolve all findings first')
+                # Enforce Maker-Checker server-side: invoices above AP limit require Finance Manager approval.
+                allowed=route==current_actor or (current_actor=='Finance Manager' and route=='AP executive')
+                require(r['status']=='Ready' and r['alloc'] and allowed,
+                        'Requires Finance Manager approval for invoices above the AP limit')
                 require(not r['competition'] or (reason and f.get('ack')),'Acknowledge competing claims and record your reason')
                 require(not any(a['claim_id']==r['claim'] for a in s['posted']),'Already posted')
-                worker.post(s,r,'AP / '+reviewer,key,reason)
+                approver_label=('Finance Manager / ' if current_actor=='Finance Manager' else 'AP / ')+reviewer
+                worker.post(s,r,approver_label,key,reason)
                 balances(s['data'],s['posted'])
             else:
                 require(reason,'Rejection requires a reason')
@@ -1124,12 +1179,14 @@ def change(action:str,request:Request,background:BackgroundTasks,rid:str='',f=De
             url='/imports'
         elif action=='approve':
             from urllib.parse import urlencode
-            # Check remaining eligible Ready invoices (individual human approval stays enforced).
+            # Check remaining eligible Ready invoices authorized for the active role (individual approval enforced).
+            current_actor=role(request)
             rem_ready=[
                 a['id'] for a in s['runs'].values()
                 if a['status']=='Ready' and not a.get('competition')
                 and not a.get('requested') and (a.get('followup') or {}).get('state')!='dispatched'
-                and approval_route(a,sid==sources.CENTRAL,s)=='AP executive'
+                and (approval_route(a,sid==sources.CENTRAL,s)==current_actor
+                     or (current_actor=='Finance Manager' and approval_route(a,sid==sources.CENTRAL,s)=='AP executive'))
             ]
             if f.get('origin')=='queue':
                 qp={}

@@ -2279,6 +2279,139 @@ dialog::backdrop { background: rgba(14, 17, 22, 0.65); }
 .scan-stop-actions form { margin: 0; }
 
 /* =============================================================================
+   AUTH ROLE-PICKER PAGE (/auth) & FINANCE MANAGER ROLE SWITCHER
+   ============================================================================= */
+.auth-body {
+  min-height: 100vh;
+  background: var(--vel-canvas);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+}
+.auth-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 28px;
+  background: var(--obs-bg);
+  border-bottom: 1px solid var(--obs-line);
+}
+.auth-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--obs-ink);
+  font-weight: 700;
+  font-size: 16px;
+  text-decoration: none;
+}
+.auth-brand svg { fill: var(--obs-brass); }
+.auth-topbar .link { color: var(--obs-muted); font-size: 13px; }
+.auth-topbar .link:hover { color: var(--obs-ink); }
+.auth-shell {
+  flex: 1;
+  max-width: 780px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 56px 20px;
+  display: grid;
+  gap: 28px;
+  align-content: start;
+}
+.auth-head { display: grid; gap: 6px; }
+.auth-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  font-weight: 600;
+}
+.auth-head h1 { font-size: 32px; line-height: 1.15; margin: 0; }
+.auth-head p { margin: 0; color: var(--ink-2); font-size: 14px; }
+.auth-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+.auth-role-card {
+  background: var(--vel-sheet);
+  border: 1px solid var(--vel-line-strong);
+  border-radius: 8px;
+  padding: 22px;
+  display: grid;
+  gap: 12px;
+  align-content: space-between;
+  transition: border-color 140ms var(--ease), transform 140ms var(--ease);
+}
+.auth-role-card:hover { border-color: var(--ink); transform: translateY(-1px); }
+.auth-role-card.is-current { border-color: var(--forest); box-shadow: 0 0 0 1px var(--forest-line); }
+.auth-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.auth-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 6px;
+  background: var(--obs-bg);
+  color: var(--obs-ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+}
+.auth-avatar.is-manager { background: var(--forest); color: #fff; }
+.auth-current-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--forest-bg);
+  color: var(--forest);
+  border: 1px solid var(--forest-line);
+}
+.auth-role-card h2 { margin: 0; font-size: 20px; font-family: var(--font-display); font-weight: 400; }
+.auth-role-card p { margin: 0; font-size: 13px; color: var(--ink-2); line-height: 1.5; }
+.auth-submit { width: 100%; justify-content: center; }
+.auth-submit.is-manager { background: var(--forest); border-color: var(--forest); }
+.auth-submit.is-manager:hover { background: var(--forest-hover); }
+.role-switch-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--vel-pin);
+  border: 1px solid var(--vel-line-strong);
+  color: var(--ink);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.role-switch-pill:hover { border-color: var(--ink); }
+.role-switch-pill.is-manager { background: var(--forest-bg); border-color: var(--forest-line); color: var(--forest); }
+.profile-switch { color: var(--obs-brass); text-decoration: none; font-size: 11px; }
+.profile-switch:hover { text-decoration: underline; }
+.manager-escalate-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  background: var(--brass-bg);
+  color: var(--brass);
+  border: 1px solid var(--brass-line);
+}
+@media (max-width: 680px) {
+  .auth-card-grid { grid-template-columns: 1fr; }
+}
+
+/* =============================================================================
    SCREEN 4: PURCHASE ORDERS LEDGER HARMONIZATION
    ============================================================================= */
 .order-tools .pill[aria-pressed="true"] { background: var(--ink); color: var(--vel-sheet); }

@@ -22,10 +22,10 @@
 <div class="side-label">Accounts payable</div>
 <nav>{% for id,url,title,ic in [('queue','/','Dashboard','inbox'),('balances','/balances','Purchase orders','wallet'),('imports','/imports','Data Import','database')] %}
 <a title="{{title}}" class="{{'current' if page==id or (r and id=='queue')}}" href="{{url}}">{{icon(ic,18)}}<span>{{title}}</span></a>{% endfor %}</nav>
-<div class="profile"><b>AP</b><span>{{display_role}}<small>{{'Central workspace' if central else s.reviewer}}</small></span></div></aside>
+<div class="profile"><b>{{'FM' if actor=='Finance Manager' else 'AP'}}</b><span>{{display_role}}<small><a class="profile-switch" href="/auth?next={{current_path or '/'}}">Switch user</a></small></span></div></aside>
 <div class="shell"><header><div class="flex items-center gap-3 min-w-0">{{icon('building-2',17)}}<span class="truncate workspace" title="{{s.dataset}}">{{"AP inbox · " if central}}{{s.dataset}}</span><span class="version">v{{s.version}}</span></div>
 {# Single AP account: removed the Switch to manager / AP executive toggle from the top bar. #}
-<div class="flex items-center gap-3"><span class="reader">{{icon('sparkles',14)}}{{ai}}</span><button class="{{'secondary' if r else 'primary'}}" data-upload>{{icon('plus',16)}} Upload Invoice</button></div></header>
+<div class="flex items-center gap-3"><a class="role-switch-pill {{'is-manager' if actor=='Finance Manager' else ''}}" href="/auth?next={{current_path or '/'}}" title="Switch between AP Executive and Finance Manager">{{'FM' if actor=='Finance Manager' else 'AP'}} &middot; {{display_role}}</a><span class="reader">{{icon('sparkles',14)}}{{ai}}</span><button class="{{'secondary' if r else 'primary'}}" data-upload>{{icon('plus',16)}} Upload Invoice</button></div></header>
 <main id="main">{% if r %}{% include 'review.html' %}{% elif page=='queue' %}{% include 'queue.html' %}{% else %}{% include 'records.html' %}{% endif %}</main></div>
 <form id="upload" enctype="multipart/form-data" action="/uploads" method="post" hidden>{{hidden()}}<input type="file" name="files" multiple accept=".pdf,application/pdf"></form>
 <div role="status" id="notice" hidden></div>
